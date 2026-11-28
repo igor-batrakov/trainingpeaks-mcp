@@ -14,11 +14,11 @@ from tp_mcp.tools.equipment import (
 )
 
 MOCK_EQUIPMENT = [
-    {"equipmentId": 1, "name": "Tarmac SL7", "equipmentType": 1, "brand": "Specialized",
-     "model": "SL7", "distance": 5000000, "startingDistance": 0, "maxDistance": 0,
+    {"equipmentId": 1, "name": "Tarmac SL7", "type": 1, "brand": "Specialized",
+     "model": "SL7", "actualDistance": 5000000, "startingDistance": 0, "maxDistance": 0,
      "retired": False, "isDefault": True},
-    {"equipmentId": 2, "name": "Vaporfly", "equipmentType": 2, "brand": "Nike",
-     "model": "Vaporfly 3", "distance": 500000, "startingDistance": 0, "maxDistance": 800000,
+    {"equipmentId": 2, "name": "Vaporfly", "type": 2, "brand": "Nike",
+     "model": "Vaporfly 3", "actualDistance": 500000, "startingDistance": 0, "maxDistance": 800000,
      "retired": False, "isDefault": False},
 ]
 
@@ -63,7 +63,7 @@ class TestCreateEquipment:
             {
                 "equipmentId": 3,
                 "name": "New Bike",
-                "equipmentType": 1,
+                "type": 1,
                 "brand": "Canyon",
                 "model": "",
             }
@@ -86,7 +86,7 @@ class TestCreateEquipment:
         new_item = put_payload[-1]
         assert new_item["equipmentId"] is None
         assert new_item["name"] == "New Bike"
-        assert new_item["equipmentType"] == 1
+        assert new_item["type"] == 1
 
     @pytest.mark.asyncio
     async def test_create_converts_km_to_metres(self):
@@ -97,7 +97,7 @@ class TestCreateEquipment:
                 {
                     "equipmentId": 3,
                     "name": "Used Bike",
-                    "equipmentType": 1,
+                    "type": 1,
                     "brand": "",
                     "model": "",
                     "startingDistance": 2000000,
@@ -129,11 +129,11 @@ class TestCreateEquipment:
                 {
                     "equipmentId": 3,
                     "name": "TT Bike",
-                    "equipmentType": 1,
+                    "type": 1,
                     "brand": "",
                     "model": "",
                     "wheels": "Zipp 808",
-                    "crankLength": 172.5,
+                    "crankLengthMillimeters": 172.5,
                 }
             ],
         )
@@ -152,7 +152,7 @@ class TestCreateEquipment:
         assert result["success"] is True
         new_item = mock_instance.put.call_args[1]["json"][-1]
         assert new_item["wheels"] == "Zipp 808"
-        assert new_item["crankLength"] == 172.5
+        assert new_item["crankLengthMillimeters"] == 172.5
 
     @pytest.mark.asyncio
     async def test_create_shoe_rejects_bike_fields(self):
@@ -188,7 +188,7 @@ class TestCreateEquipment:
                 {
                     "equipmentId": 3,
                     "name": "Readback Bike",
-                    "equipmentType": 1,
+                    "type": 1,
                     "brand": "",
                     "model": "",
                 }
@@ -231,7 +231,7 @@ class TestUpdateEquipment:
 
     @pytest.mark.asyncio
     async def test_retire_sets_date(self):
-        equipment = [{"equipmentId": 1, "name": "Old", "equipmentType": 1, "retired": False}]
+        equipment = [{"equipmentId": 1, "name": "Old", "type": 1, "retired": False}]
         get_response = APIResponse(success=True, data=deepcopy(equipment))
         saved = deepcopy(equipment)
         saved[0]["retired"] = True
