@@ -1,6 +1,6 @@
 {
   "mcp_sdk_version": "1.26.0",
-  "tool_count": 87,
+  "tool_count": 93,
   "tools": {
     "tp_add_athletes_to_group": {
       "skipped": "scratch group could not be created"
@@ -698,6 +698,12 @@
         }
       }
     },
+    "tp_get_power_curve": {
+      "skipped": "added after the baseline capture; not yet captured against the live API - re-run scripts/capture_tool_shapes.py (it has no case for this tool yet)"
+    },
+    "tp_get_power_model": {
+      "skipped": "added after the baseline capture; not yet captured against the live API - re-run scripts/capture_tool_shapes.py (it has no case for this tool yet)"
+    },
     "tp_get_profile": {
       "shape": {
         "account_type": "str",
@@ -705,6 +711,9 @@
         "email": "str",
         "name": "str"
       }
+    },
+    "tp_get_report": {
+      "skipped": "added after the baseline capture; not yet captured against the live API - re-run scripts/capture_tool_shapes.py (it has no case for this tool yet)"
     },
     "tp_get_strength_summary": {
       "shape": {
@@ -833,7 +842,6 @@
         "metrics": {
           "avg_cadence": "null",
           "avg_hr": "null",
-          "max_hr": "null",
           "avg_power": "null",
           "calories": "null",
           "distance_actual_km": "null",
@@ -843,6 +851,7 @@
           "elevation_gain": "null",
           "if_actual": "null",
           "if_planned": "null",
+          "max_hr": "null",
           "normalized_power": "null",
           "tss_actual": "null",
           "tss_planned": "null"
@@ -871,6 +880,9 @@
         "workout_type": "int"
       }
     },
+    "tp_get_workout_category": {
+      "skipped": "added after the baseline capture; not yet captured against the live API - re-run scripts/capture_tool_shapes.py (it has no case for this tool yet)"
+    },
     "tp_get_workout_comments": {
       "shape": {
         "comments": [
@@ -892,6 +904,9 @@
         "count": "int"
       }
     },
+    "tp_get_workout_map": {
+      "skipped": "added after the baseline capture; not yet captured against the live API - re-run scripts/capture_tool_shapes.py (it has no case for this tool yet)"
+    },
     "tp_get_workout_note": {
       "shape": {
         "note": "str",
@@ -907,6 +922,9 @@
         "speed_records": "null",
         "workout_id": "str"
       }
+    },
+    "tp_get_workout_time_in_zones": {
+      "skipped": "added after the baseline capture; not yet captured against the live API - re-run scripts/capture_tool_shapes.py (it has no case for this tool yet)"
     },
     "tp_get_workout_types": {
       "shape": {
