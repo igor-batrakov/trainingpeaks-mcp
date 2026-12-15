@@ -648,6 +648,7 @@ class TestAnalyzeLapMetadata:
         assert set(result) == {
             "workoutId", "startTimestamp", "stopTimestamp", "totals", "dataChannels", "lapData",
             "lapColumns", "time_series_points", "data_file", "lap_sources", "lap_detection",
+            "time_series_resolution",
         }
         assert result["lapData"][0]["Name"] == "Lap 1"
         # the saved file is not changed by the new keys
@@ -655,7 +656,7 @@ class TestAnalyzeLapMetadata:
         assert "lap_sources" not in saved and "lap_detection" not in saved
         assert set(saved) == {
             "workoutId", "startTimestamp", "stopTimestamp", "totals", "dataElements", "data",
-            "lapData", "lapColumns",
+            "lapData", "lapColumns", "timeSeriesResolution",
         }
 
     @pytest.mark.asyncio
