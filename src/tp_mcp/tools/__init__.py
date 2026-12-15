@@ -49,7 +49,7 @@ from tp_mcp.tools.library import (
     tp_schedule_library_workout,
     tp_update_library_item,
 )
-from tp_mcp.tools.metrics import tp_get_metrics, tp_get_nutrition, tp_log_metrics
+from tp_mcp.tools.metrics import tp_get_metric_insights, tp_get_metrics, tp_get_nutrition, tp_log_metrics
 from tp_mcp.tools.peaks import tp_get_peaks, tp_get_workout_prs
 from tp_mcp.tools.plans import (
     tp_apply_training_plan,
@@ -57,8 +57,10 @@ from tp_mcp.tools.plans import (
     tp_get_training_plan_workouts,
     tp_list_training_plans,
 )
+from tp_mcp.tools.power import tp_get_power_curve, tp_get_power_model
 from tp_mcp.tools.profile import tp_get_profile, tp_list_athletes
 from tp_mcp.tools.refresh_auth import tp_refresh_auth
+from tp_mcp.tools.reports import tp_get_report
 from tp_mcp.tools.settings import (
     tp_create_zones,
     tp_get_athlete_settings,
@@ -83,6 +85,11 @@ from tp_mcp.tools.workout_files import (
     tp_delete_workout_file,
     tp_download_workout_file,
     tp_upload_workout_file,
+)
+from tp_mcp.tools.workout_insights import (
+    tp_get_workout_category,
+    tp_get_workout_map,
+    tp_get_workout_time_in_zones,
 )
 from tp_mcp.tools.workout_types import tp_get_workout_types
 from tp_mcp.tools.workouts import (
@@ -139,6 +146,7 @@ __all__ = [
     "tp_get_libraries",
     "tp_get_library_item",
     "tp_get_library_items",
+    "tp_get_metric_insights",
     "tp_get_metrics",
     "tp_get_next_event",
     "tp_get_note",
@@ -146,13 +154,19 @@ __all__ = [
     "tp_list_notes",
     "tp_get_nutrition",
     "tp_get_peaks",
+    "tp_get_power_curve",
+    "tp_get_power_model",
+    "tp_get_report",
     "tp_get_pool_length_settings",
     "tp_get_profile",
     "tp_get_weekly_summary",
     "tp_get_workout",
+    "tp_get_workout_category",
     "tp_get_workout_comments",
+    "tp_get_workout_map",
     "tp_get_workout_note",
     "tp_get_workout_prs",
+    "tp_get_workout_time_in_zones",
     "tp_get_workout_types",
     "tp_get_zone_methods",
     "tp_list_athletes",
