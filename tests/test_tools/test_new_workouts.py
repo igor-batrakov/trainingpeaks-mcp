@@ -1371,3 +1371,80 @@ class TestUpdateDescriptionMode:
         assert result["error_code"] == "VALIDATION_ERROR"
         assert "description_mode" in result["message"]
         mock_client.assert_not_called()
+
+
+class TestUpdateKeepsSteps:
+    """Rewriting the plan text or duration does not touch interval steps - the result says so."""
+
+    STEPS = json.dumps({
+        "primaryLengthMetric": "duration",
+        "structure": [{"begin": 0, "end": 900}, {"begin": 900, "end": 3960}],
+    })
+
+    async def _update(self, structure, **kwargs):
+        existing = {"workoutId": 1001, "description": "Old text.", "structure": structure}
+        with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+            inst = AsyncMock()
+            inst.ensure_athlete_id = AsyncMock(return_value=123)
+            inst.get = AsyncMock(return_value=APIResponse(success=True, data=existing))
+            inst.put = AsyncMock(return_value=APIResponse(success=True, data=None))
+            mock_client.return_value.__aenter__.return_value = inst
+            return await tp_update_workout(workout_id="1001", **kwargs), inst.put
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", [{"description": "Easy 50 min."}, {"duration_minutes": 50}])
+    async def test_note_when_the_plan_changed_but_the_steps_did_not(self, change):
+        result, put = await self._update(self.STEPS, **change)
+        assert result["success"] is True
+        assert "66 min" in result["steps_unchanged"]
+        assert put.call_args[1]["json"]["structure"] == self.STEPS
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("structure,change", [
+        (None, {"description": "New."}),
+        ("not json", {"description": "New."}),
+        ('{"structure": []}', {"description": "New."}),
+        (STEPS, {"title": "Renamed"}),
+        (STEPS, {"description": "Old text."}),
+        (STEPS, {"description": "Take a gel.", "description_mode": "append"}),
+        (STEPS, {"description": "New.", "structured_workout": {
+            "structure": [], "primaryLengthMetric": "duration",
+            "primaryIntensityMetric": "percentOfFtp", "primaryIntensityTargetOrRange": "range",
+            "polyline": []}}),
+    ])
+    async def test_no_note_otherwise(self, structure, change):
+        result, _ = await self._update(structure, **change)
+        assert result["success"] is True, result
+        assert "steps_unchanged" not in result
+
+
+class TestAppendRetoldText:
+    OLD = "Warm up 15 min easy, then 5x1000 m at 4:10 with 400 m jog. Last rep not faster than the first."
+
+    async def _append(self, old, new):
+        with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+            inst = AsyncMock()
+            inst.ensure_athlete_id = AsyncMock(return_value=123)
+            inst.get = AsyncMock(return_value=APIResponse(success=True, data={"description": old}))
+            inst.put = AsyncMock(return_value=APIResponse(success=True, data=None))
+            mock_client.return_value.__aenter__.return_value = inst
+            return await tp_update_workout(workout_id="1", description=new, description_mode="append"), inst.put
+
+    @pytest.mark.asyncio
+    async def test_edited_quote_is_refused_and_nothing_is_saved(self):
+        result, put = await self._append(self.OLD, "Warm-up 15 min easy, " + self.OLD[21:] + " Take a gel.")
+        assert result["error_code"] == "VALIDATION_ERROR"
+        assert "Nothing was saved" in result["message"]
+        put.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("old,new", [
+        (OLD, "Last rep not faster than the first, and take a gel."),
+        (OLD, OLD + "\n\nTake a gel."),
+        ("Easy run 50 min", "Easy run 50 min on grass, or a treadmill"),
+        (None, OLD),
+    ])
+    async def test_ordinary_additions_are_saved(self, old, new):
+        result, put = await self._append(old, new)
+        assert result["success"] is True, result
+        put.assert_called_once()

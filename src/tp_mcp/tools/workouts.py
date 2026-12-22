@@ -5,6 +5,7 @@ import logging
 import re
 from datetime import date as date_type
 from datetime import datetime as datetime_type
+from difflib import SequenceMatcher
 from typing import Any, Literal, NamedTuple
 
 from pydantic import ValidationError
@@ -699,6 +700,34 @@ def _merge_description(current: Any, new: str, mode: str) -> str:
     return f"{base}\n\n{addition}"
 
 
+def _requotes_existing(current: Any, new: str) -> bool:
+    """Whether ``new`` (sent for an append) retells most of ``current``.
+
+    An exact quote is handled by ``_merge_description``; this catches the edited
+    one, which would save the plan text twice. Short texts are never judged.
+    """
+    old_words = current.lower().split() if isinstance(current, str) else []
+    if len(old_words) < 8:
+        return False
+    matcher = SequenceMatcher(None, old_words, new.lower().split(), autojunk=False)
+    return sum(m.size for m in matcher.get_matching_blocks()) >= 0.8 * len(old_words)
+
+
+def _kept_steps_note(raw_structure: Any) -> str | None:
+    """A note for an update that rewrote the plan but left interval steps alone."""
+    structure = _decode_structured_workout(raw_structure)
+    blocks = structure.get("structure") if structure else None
+    if not isinstance(blocks, list) or not blocks:
+        return None
+    end = blocks[-1].get("end") if isinstance(blocks[-1], dict) else None
+    timed = structure is not None and structure.get("primaryLengthMetric") == "duration"
+    total = f" (they total {end / 60:g} min)" if timed and isinstance(end, (int, float)) and end > 0 else ""
+    return (
+        f"The interval steps were NOT changed{total}: the athlete's device still gets the old "
+        "session. If the session itself changed, send a matching structure as well."
+    )
+
+
 async def tp_update_workout(
     workout_id: str,
     sport: str | None = None,
@@ -734,7 +763,9 @@ async def tp_update_workout(
 
     Returns:
         Dict with updated workout details or error. After an append it also
-        carries ``description``, the full text that was saved.
+        carries ``description``, the full text that was saved. ``steps_unchanged``
+        is a note present when the description or duration was replaced while the
+        workout keeps interval steps that were not part of the call.
     """
     if description_mode not in ("replace", "append"):
         return {
@@ -829,6 +860,11 @@ async def tp_update_workout(
 
         # Merge updates into existing workout
         existing = get_response.data
+        old_description = existing.get("description")
+        appending = params.description is not None and description_mode == "append"
+        plan_rewritten = params.duration_minutes is not None or (
+            params.description is not None and not appending and params.description != old_description
+        )
 
         if params.sport is not None:
             family_id, type_id = SPORT_TYPE_MAP[params.sport]
@@ -839,9 +875,19 @@ async def tp_update_workout(
         if params.title is not None:
             existing["title"] = params.title
         if params.description is not None:
-            existing["description"] = _merge_description(
-                existing.get("description"), params.description, description_mode,
-            )
+            merged = _merge_description(old_description, params.description, description_mode)
+            appended = merged[len((old_description or "").rstrip()):] if appending else ""
+            if _requotes_existing(old_description, appended):
+                return {
+                    "isError": True,
+                    "error_code": "VALIDATION_ERROR",
+                    "message": (
+                        "Nothing was saved: description_mode='append' got the existing description "
+                        "again in a slightly different wording, which would duplicate it. Send only "
+                        "the new text, or use 'replace' to rewrite the description."
+                    ),
+                }
+            existing["description"] = merged
         if params.date is not None:
             existing["workoutDay"] = _format_workout_day(params.date)
             if isinstance(params.date, datetime_type):
@@ -889,6 +935,10 @@ async def tp_update_workout(
                 params.structured_workout, existing.get("workoutTypeFamilyId")
             )
 
+        steps_note = None
+        if plan_rewritten and params.structure is None and raw_structure_payload is None:
+            steps_note = _kept_steps_note(existing.get("structure"))
+
         # PUT updated workout
         put_endpoint = f"/fitness/v6/athletes/{athlete_id}/workouts/{params.workout_id}"
         put_response = await client.put(put_endpoint, json=existing)
@@ -904,11 +954,8 @@ async def tp_update_workout(
             "success": True,
             "workout_id": params.workout_id,
             "message": "Workout updated successfully.",
-            **(
-                {"description": existing["description"]}
-                if params.description is not None and description_mode == "append"
-                else {}
-            ),
+            **({"description": existing["description"]} if appending else {}),
+            **({"steps_unchanged": steps_note} if steps_note else {}),
         }
 
 
