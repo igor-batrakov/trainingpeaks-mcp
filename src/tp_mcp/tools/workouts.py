@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from datetime import date as date_type
 from datetime import datetime as datetime_type
 from typing import Any, Literal, NamedTuple
@@ -671,14 +672,31 @@ def _merge_description(current: Any, new: str, mode: str) -> str:
     """Apply ``new`` to the current description text according to ``mode``.
 
     ``append`` joins the two with a blank line; if there is no existing text
-    (or it is only whitespace) the result is just ``new``.
+    (or it is only whitespace) the result is just ``new``. Two cases leave the
+    current text untouched: blank ``new``, and ``new`` already being the closing
+    paragraph(s) - the state a retry finds when the first write was saved but its
+    response was lost. If ``new`` opens with the whole current text (an LLM client
+    quoting it back plus its addition), only the remainder is added.
     """
     if mode != "append":
         return new
-    base = current.rstrip() if isinstance(current, str) else ""
+    existing = current if isinstance(current, str) else ""
+    addition = new.strip()
+    base = existing.rstrip()
+    if not addition:
+        return existing
     if not base:
-        return new
-    return f"{base}\n\n{new}"
+        return addition
+    # Compared word by word, so re-wrapped lines and CRLF do not matter.
+    base_words = base.split()
+    words = list(re.finditer(r"\S+", addition))
+    if [w.group() for w in words[:len(base_words)]] == base_words:
+        rest = addition[words[len(base_words) - 1].end():]
+        return base + rest if rest else existing
+    tail = "\n\n" + "\n".join(addition.splitlines())
+    if ("\n\n" + "\n".join(base.splitlines())).endswith(tail):
+        return existing
+    return f"{base}\n\n{addition}"
 
 
 async def tp_update_workout(
@@ -711,10 +729,12 @@ async def tp_update_workout(
     ``description_mode`` controls how ``description`` is applied: ``"replace"``
     (default) overwrites the existing text; ``"append"`` adds the new text
     after the existing description, separated by a blank line. It has no
-    effect when ``description`` is not given.
+    effect when ``description`` is not given. Appending text the description
+    already ends with changes nothing, so an immediate retry is safe.
 
     Returns:
-        Dict with updated workout details or error.
+        Dict with updated workout details or error. After an append it also
+        carries ``description``, the full text that was saved.
     """
     if description_mode not in ("replace", "append"):
         return {
@@ -884,6 +904,11 @@ async def tp_update_workout(
             "success": True,
             "workout_id": params.workout_id,
             "message": "Workout updated successfully.",
+            **(
+                {"description": existing["description"]}
+                if params.description is not None and description_mode == "append"
+                else {}
+            ),
         }
 
 

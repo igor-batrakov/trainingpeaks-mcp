@@ -1312,6 +1312,52 @@ class TestUpdateDescriptionMode:
         assert payload["description"] == "Fresh."
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "  \n"])
+    async def test_append_of_blank_text_changes_nothing(self, blank):
+        payload = await self._update("Old text.\n", description=blank, description_mode="append")
+        assert payload["description"] == "Old text.\n"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved", [
+        "Old text.\n\nLine 1\nLine 2", "Old text.\r\n\r\nLine 1\r\nLine 2\r\n", "Line 1\nLine 2",
+    ])
+    async def test_append_retry_does_not_duplicate(self, saved):
+        payload = await self._update(saved, description="Line 1\nLine 2\n", description_mode="append")
+        assert payload["description"] == saved
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("quoted", ["Warm up.\n\n5x1 km\nEasy", "Warm up. 5x1 km Easy"])
+    async def test_append_with_the_old_text_quoted_adds_only_the_new_part(self, quoted):
+        """Seen from a live model: mode=append, but description = old text + addition."""
+        payload = await self._update(
+            "Warm up.\r\n\r\n5x1 km\r\nEasy\r\n", description=f"{quoted}\n\nOn a track.", description_mode="append",
+        )
+        assert payload["description"] == "Warm up.\r\n\r\n5x1 km\r\nEasy\n\nOn a track."
+
+    @pytest.mark.asyncio
+    async def test_append_does_not_match_part_of_a_word(self):
+        payload = await self._update("Run", description="Running shoes", description_mode="append")
+        assert payload["description"] == "Run\n\nRunning shoes"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("existing", ["Run 15 km", "Warm up\n5 km", "5 km\n\nCool down"])
+    async def test_append_keeps_text_that_only_looks_repeated(self, existing):
+        payload = await self._update(existing, description="5 km", description_mode="append")
+        assert payload["description"] == f"{existing}\n\n5 km"
+
+    @pytest.mark.asyncio
+    async def test_append_returns_the_saved_text_and_replace_does_not(self):
+        for mode, expected in (("append", "Old.\n\nNew."), ("replace", None)):
+            with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+                inst = AsyncMock()
+                inst.ensure_athlete_id = AsyncMock(return_value=123)
+                inst.get = AsyncMock(return_value=APIResponse(success=True, data={"description": "Old."}))
+                inst.put = AsyncMock(return_value=APIResponse(success=True, data=None))
+                mock_client.return_value.__aenter__.return_value = inst
+                result = await tp_update_workout(workout_id="1001", description="New.", description_mode=mode)
+            assert result.get("description") == expected
+
+    @pytest.mark.asyncio
     async def test_append_without_description_leaves_it_alone(self):
         payload = await self._update("Old text.", title="Renamed", description_mode="append")
         assert payload["description"] == "Old text."

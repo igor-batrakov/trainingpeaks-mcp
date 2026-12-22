@@ -317,7 +317,8 @@ TOOLS = [
             "interval structure format as tp_create_workout plus an optional native "
             "structured_workout payload, then fetches existing, merges, and saves. "
             "description replaces the existing text by default; set "
-            "description_mode='append' to add to it instead."
+            "description_mode='append' to add to it instead (the result then returns "
+            "the full saved description)."
         ),
         input_schema={
             "type": "object",
@@ -1882,7 +1883,8 @@ _NON_IDEMPOTENT_WRITES = {
     "tp_create_zones",
     "tp_log_metrics",
     "tp_schedule_library_workout",
-    "tp_update_strength_workout",
+    "tp_update_strength_workout",  # mode=append
+    "tp_update_workout",  # description_mode=append
     "tp_upload_workout_file",
 }
 
@@ -2013,7 +2015,7 @@ async def _h_update_workout(args):
         rpe=args.get("rpe"), structure=args.get("structure"),
         structured_workout=args.get("structured_workout"),
         is_hidden=args.get("is_hidden"),
-        description_mode=args.get("description_mode", "replace"),
+        description_mode=args.get("description_mode") or "replace",
     )
 
 @_handler("tp_delete_workout")
