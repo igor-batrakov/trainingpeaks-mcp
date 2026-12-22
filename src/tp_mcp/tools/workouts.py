@@ -669,6 +669,10 @@ async def tp_create_workout(
         }
 
 
+def _bare(word: str) -> str:
+    return word.lower().rstrip(".,;:!") or word
+
+
 def _merge_description(current: Any, new: str, mode: str) -> str:
     """Apply ``new`` to the current description text according to ``mode``.
 
@@ -688,10 +692,11 @@ def _merge_description(current: Any, new: str, mode: str) -> str:
         return existing
     if not base:
         return addition
-    # Compared word by word, so re-wrapped lines and CRLF do not matter.
-    base_words = base.split()
+    # Compared word by word, ignoring case and closing punctuation, so re-wrapped lines,
+    # CRLF and added full stops do not matter. The current text itself is kept as is.
+    base_words = [_bare(w) for w in base.split()]
     words = list(re.finditer(r"\S+", addition))
-    if [w.group() for w in words[:len(base_words)]] == base_words:
+    if [_bare(w.group()) for w in words[:len(base_words)]] == base_words:
         rest = addition[words[len(base_words) - 1].end():]
         return base + rest if rest else existing
     tail = "\n\n" + "\n".join(addition.splitlines())
@@ -862,7 +867,11 @@ async def tp_update_workout(
         existing = get_response.data
         old_description = existing.get("description")
         appending = params.description is not None and description_mode == "append"
-        plan_rewritten = params.duration_minutes is not None or (
+        old_hours = existing.get("totalTimePlanned")
+        new_duration = params.duration_minutes is not None and not (
+            isinstance(old_hours, (int, float)) and abs(old_hours * 60 - params.duration_minutes) < 0.5
+        )
+        plan_rewritten = new_duration or (
             params.description is not None and not appending and params.description != old_description
         )
 
@@ -884,7 +893,7 @@ async def tp_update_workout(
                     "message": (
                         "Nothing was saved: description_mode='append' got the existing description "
                         "again in a slightly different wording, which would duplicate it. Send only "
-                        "the new text, or use 'replace' to rewrite the description."
+                        "the new text, without the lines that are already there."
                     ),
                 }
             existing["description"] = merged

@@ -1335,6 +1335,13 @@ class TestUpdateDescriptionMode:
         assert payload["description"] == "Warm up.\r\n\r\n5x1 km\r\nEasy\n\nOn a track."
 
     @pytest.mark.asyncio
+    async def test_append_quote_with_added_full_stops_is_not_doubled(self):
+        payload = await self._update(
+            "8 km at MP\nWarm up 10 min", description="8 km at MP.\nWarm up 10 min.\nGel.", description_mode="append",
+        )
+        assert payload["description"] == "8 km at MP\nWarm up 10 min\nGel."
+
+    @pytest.mark.asyncio
     async def test_append_does_not_match_part_of_a_word(self):
         payload = await self._update("Run", description="Running shoes", description_mode="append")
         assert payload["description"] == "Run\n\nRunning shoes"
@@ -1382,7 +1389,8 @@ class TestUpdateKeepsSteps:
     })
 
     async def _update(self, structure, **kwargs):
-        existing = {"workoutId": 1001, "description": "Old text.", "structure": structure}
+        existing = {"workoutId": 1001, "description": "Old text.", "structure": structure,
+                    "totalTimePlanned": 1.1}
         with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
             inst = AsyncMock()
             inst.ensure_athlete_id = AsyncMock(return_value=123)
@@ -1405,6 +1413,7 @@ class TestUpdateKeepsSteps:
         ("not json", {"description": "New."}),
         ('{"structure": []}', {"description": "New."}),
         (STEPS, {"title": "Renamed"}),
+        (STEPS, {"duration_minutes": 66, "date": "2026-12-30"}),
         (STEPS, {"description": "Old text."}),
         (STEPS, {"description": "Take a gel.", "description_mode": "append"}),
         (STEPS, {"description": "New.", "structured_workout": {
