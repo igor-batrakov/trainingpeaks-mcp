@@ -413,7 +413,11 @@ async def _ftp_coggan_fallback(
     if not isinstance(groups, list) or not groups:
         return {"isError": True, "error_code": "API_ERROR",
                 "message": "No power zones found in athlete settings."}
-    idx, note = _select_group_index(groups, wtid)
+    # A second read: the set found by the strict check may be gone by now.
+    missing = _zones_missing(groups, wtid, "power", None)
+    if missing:
+        return missing
+    idx, _ = _select_group_index(groups, wtid)
     target = copy.deepcopy(groups[idx])
     existing = target.get("zones") or []
     labels = [z.get("label") for z in existing if isinstance(z, dict) and z.get("label")]
@@ -433,14 +437,11 @@ async def _ftp_coggan_fallback(
     put_err = await _put_zone_array(client, athlete_id, "powerzones", payload)
     if put_err:
         return put_err
-    res: dict[str, Any] = {
+    return {
         "success": True, "ftp": ftp, "workout_type_id": target.get("workoutTypeId"),
         "calculation_method": target.get("calculationMethod"),
         "threshold": ftp, "zones": zones,
     }
-    if note:
-        res["note"] = note
-    return res
 
 
 async def tp_update_hr_zones(

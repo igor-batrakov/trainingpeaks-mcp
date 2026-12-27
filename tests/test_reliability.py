@@ -16,6 +16,7 @@ from tp_mcp.tools.equipment import tp_create_equipment, tp_delete_equipment, tp_
 from tp_mcp.tools.events import tp_create_note, tp_update_event
 from tp_mcp.tools.library import tp_schedule_library_workout
 from tp_mcp.tools.plans import tp_apply_training_plan
+from tp_mcp.tools.settings import tp_update_ftp
 from tp_mcp.tools.structure import parse_structure_input
 from tp_mcp.tools.weekly_summary import tp_get_weekly_summary
 from tp_mcp.tools.workouts import tp_copy_workout, tp_get_workouts
@@ -79,6 +80,17 @@ class TestArguments:
             r = await _call("tp_get_workouts", {**WEEK, "athlete": "Alex"})
         assert (r["error_code"], r["message"]) == (code, "which one?")
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["", False, "add"])
+    async def test_bad_description_mode_does_not_replace_the_text(self, mode):
+        p, inst = _client("workouts")
+        try:
+            r = await _call("tp_update_workout", {"workout_id": "1", "description": "x", "description_mode": mode})
+        finally:
+            p.stop()
+        assert r["error_code"] == "VALIDATION_ERROR" and "description_mode" in r["message"]
+        inst.put.assert_not_called()
+
 
 class TestResponses:
     def _handle(self, status, content, method="GET"):
@@ -134,6 +146,11 @@ class TestWeeklySummary:
         assert r["planned"] == {"tss": 130, "duration_hours": 2.25, "workout_count": 2}
         assert r["total_tss"] == 140
 
+    @pytest.mark.asyncio
+    async def test_distance_only_plan_counts_as_planned(self):
+        r = await self._run({"workouts": [{"distance_planned_km": 10.0}]}, {"daily_data": []})
+        assert r["planned"]["workout_count"] == 1 and r["actual"]["workout_count"] == 0
+
 
 class TestWrites:
     @pytest.mark.asyncio
@@ -149,6 +166,24 @@ class TestWrites:
         finally:
             p.stop()
         assert r["isError"] and "nothing was changed" in r["message"]
+        inst.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_ftp_fallback_rechecks_the_set(self):
+        """The bike set disappears between the first read and the fallback's own."""
+        def settings(*sets):
+            return APIResponse(success=True, data={"powerZones": [
+                {"threshold": 0, "workoutTypeId": s, "calculationMethod": 1, "zones": []} for s in sets
+            ]})
+        p, inst = _client("settings", post=APIResponse(success=False))
+        inst.get = AsyncMock(side_effect=[settings(0, 2), settings(0)])
+        inst._get_user_data = AsyncMock(return_value={"personId": 1})
+        try:
+            r = await tp_update_ftp(ftp=200)
+        finally:
+            p.stop()
+        assert r["error_code"] == "ZONES_MISSING"
+        assert inst.get.await_count == 2
         inst.put.assert_not_called()
 
     @pytest.mark.asyncio

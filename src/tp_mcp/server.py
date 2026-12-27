@@ -2015,7 +2015,8 @@ async def _h_update_workout(args):
         rpe=args.get("rpe"), structure=args.get("structure"),
         structured_workout=args.get("structured_workout"),
         is_hidden=args.get("is_hidden"),
-        description_mode=args.get("description_mode") or "replace",
+        # null means "not given"; any other wrong value must be refused, not replace the text.
+        description_mode="replace" if args.get("description_mode") is None else args["description_mode"],
     )
 
 @_handler("tp_delete_workout")

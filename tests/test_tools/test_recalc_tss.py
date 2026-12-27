@@ -47,3 +47,14 @@ async def test_recalc_tss_api_error_is_reported():
         mc.return_value.__aenter__.return_value = inst
         result = await tp_recalc_tss(workout_id="555")
     assert result["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_recalc_tss_unread_result_is_not_success():
+    before = APIResponse(success=True, data={"tssActual": 180.0, "tssSource": 1})
+    inst = _client([before, APIResponse(success=False, message="timed out")], APIResponse(success=True, data=None))
+    with patch("tp_mcp.tools.workouts.TPClient") as mc:
+        mc.return_value.__aenter__.return_value = inst
+        result = await tp_recalc_tss(workout_id="555")
+    assert result["error_code"] == "WRITE_NOT_CONFIRMED" and "timed out" in result["message"]
+    assert "success" not in result
