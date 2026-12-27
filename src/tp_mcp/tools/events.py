@@ -375,6 +375,15 @@ async def tp_update_event(
             "error_code": "VALIDATION_ERROR",
             "message": "priority must be 'A', 'B', or 'C'.",
         }
+    if date is not None:
+        try:
+            dt_date.fromisoformat(date)
+        except ValueError:
+            return {
+                "isError": True,
+                "error_code": "VALIDATION_ERROR",
+                "message": f"Invalid date: {date}. Use YYYY-MM-DD.",
+            }
 
     async with TPClient() as client:
         athlete_id = await client.ensure_athlete_id()
@@ -391,6 +400,12 @@ async def tp_update_event(
         search_end = (today + timedelta(days=730)).isoformat()
         search_endpoint = f"/fitness/v6/athletes/{athlete_id}/events/{search_start}/{search_end}"
         search_response = await client.get(search_endpoint)
+        if search_response.is_error:
+            return {
+                "isError": True,
+                "error_code": search_response.error_code.value if search_response.error_code else "API_ERROR",
+                "message": search_response.message,
+            }
 
         existing = None
         if search_response.success and isinstance(search_response.data, list):
@@ -411,7 +426,6 @@ async def tp_update_event(
         if name is not None:
             existing["name"] = name
         if date is not None:
-            dt_date.fromisoformat(date)
             # v6 create uses YYYY-MM-DD; keep updates consistent with list/GET shape when possible.
             existing["eventDate"] = date
         if event_type is not None:
@@ -495,6 +509,7 @@ async def tp_create_note(
     date: str,
     title: str,
     description: str | None = None,
+    is_hidden: bool = False,
 ) -> dict[str, Any]:
     """Create a calendar note.
 
@@ -502,6 +517,8 @@ async def tp_create_note(
         date: Note date (YYYY-MM-DD).
         title: Note title.
         description: Optional note description.
+        is_hidden: Hide the note from the athlete. Sent with the create call, so
+            a coach-only text is never visible, not even for a moment.
 
     Returns:
         Dict with confirmation or error.
@@ -540,6 +557,8 @@ async def tp_create_note(
         }
         if description:
             payload["description"] = description
+        if is_hidden:
+            payload["isHidden"] = True
 
         endpoint = f"/fitness/v1/athletes/{athlete_id}/calendarNote"
         response = await client.post(endpoint, json=payload)
@@ -560,6 +579,8 @@ async def tp_create_note(
             "note_id": note_id,
             "title": title,
             "date": date,
+            # As saved by TP; None when the response does not say.
+            "is_hidden": response.data.get("isHidden") if isinstance(response.data, dict) else None,
         }
 
 

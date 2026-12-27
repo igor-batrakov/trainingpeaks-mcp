@@ -843,6 +843,7 @@ async def _schedule_item_bulk(
     """
     scheduled: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    seen: set[int] = set()
 
     for entry in athletes:
         target = str(entry).strip()
@@ -862,6 +863,14 @@ async def _schedule_item_bulk(
                 "message": f"Could not resolve athlete {target!r} in your roster.",
             })
             continue
+        if athlete_id in seen:
+            errors.append({
+                "athlete": target,
+                "athlete_id": athlete_id,
+                "message": "Listed twice (name and ID of the same athlete?); scheduled once.",
+            })
+            continue
+        seen.add(athlete_id)
 
         endpoint = f"/fitness/v6/athletes/{athlete_id}/workouts"
         response = await client.post(

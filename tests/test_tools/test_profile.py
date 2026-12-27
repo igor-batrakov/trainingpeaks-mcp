@@ -213,7 +213,7 @@ class TestAccountFields:
 class TestListAthletesShape:
     @pytest.mark.asyncio
     async def test_list_athletes_surfaces_account_block(self):
-        """tp_list_athletes now carries an `account` sub-dict per entry — raw
+        """include_account adds an `account` sub-dict per entry — raw
         passthrough so a caller can correlate fields against known coach-paid
         vs self-paid vs free athletes."""
         instance = _mock_client(
@@ -222,8 +222,14 @@ class TestListAthletesShape:
         )
         with patch("tp_mcp.tools.profile.TPClient") as mock_client:
             mock_client.return_value.__aenter__.return_value = instance
-            result = await tp_list_athletes()
+            result = await tp_list_athletes(include_account=True)
+            slim = await tp_list_athletes()
+            found = await tp_list_athletes(query="horton CHAR")
+            nobody = await tp_list_athletes(query="nosuch")
 
+        assert all("account" not in a for a in slim["athletes"]) and slim["count"] == 2
+        assert [a["name"] for a in found["athletes"]] == ["Charlotte Horton"]
+        assert nobody == {"athletes": [], "count": 0, "roster_size": 2}
         assert len(result["athletes"]) == 2
         coach, charlotte = result["athletes"]
         assert coach["is_self"] is True and coach["athlete_id"] == 100

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from tp_mcp.client.http import MIN_REQUEST_INTERVAL, APIResponse, ErrorCode, TPClient
+from tp_mcp.client.http import MIN_REQUEST_INTERVAL, APIResponse, AthleteResolutionError, ErrorCode, TPClient
 
 
 class TestThrottling:
@@ -266,7 +266,7 @@ class TestEnsureAthleteIdNameSearch:
             await client.ensure_athlete_id()
 
     @pytest.mark.asyncio
-    async def test_no_match_returns_none(self):
+    async def test_no_match_raises_not_found(self):
         from tp_mcp.client.context import athlete_override
 
         athlete_override.set("Nobody Here")
@@ -274,7 +274,9 @@ class TestEnsureAthleteIdNameSearch:
             [{"athleteId": 1, "firstName": "Alexey", "lastName": "Kalinin"}]
         )
 
-        assert await client.ensure_athlete_id() is None
+        with pytest.raises(AthleteResolutionError) as e:
+            await client.ensure_athlete_id()
+        assert e.value.error_code == "ATHLETE_NOT_FOUND" and "Nobody Here" in str(e.value)
 
     @pytest.mark.asyncio
     async def test_numeric_override_resolves_by_id(self):

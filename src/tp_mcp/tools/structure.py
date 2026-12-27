@@ -70,8 +70,10 @@ def _has_distance_step(node: Any) -> bool:
     return _has_distance_step(node.get("steps"))
 
 
-# Valid intensity classes for workout steps
-INTENSITY_CLASSES = {"warmUp", "active", "rest", "coolDown", "other"}
+# Valid intensity classes for workout steps. "other" is absent on purpose: TP
+# answers 400 "Workout structure is invalid" to it for run and bike, whatever
+# the metric (checked live 2026-12-27).
+INTENSITY_CLASSES = {"warmUp", "active", "rest", "coolDown"}
 
 # Valid primary intensity metrics
 INTENSITY_METRICS = {"percentOfFtp", "percentOfThresholdHr", "percentOfThresholdPace"}

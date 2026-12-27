@@ -328,6 +328,21 @@ async def _access(client: TPClient) -> tuple[int | None, str | None, dict[str, A
     return athlete_id, access, None
 
 
+def _wrong_calendar(doc: dict[str, Any], athlete_id: int | None) -> dict[str, Any] | None:
+    """An error when the workout is not on the targeted athlete's calendar.
+
+    The strength API addresses a workout by ID alone, and a coach token opens
+    every athlete's workouts: a mixed-up ID would change someone else's plan.
+    """
+    if str(doc.get("calendarId")) == str(athlete_id):
+        return None
+    return _err(
+        "ATHLETE_MISMATCH",
+        f"Strength workout {doc.get('id')} is on calendar {doc.get('calendarId')}, not {athlete_id}; nothing was "
+        "changed. Pass the athlete the workout belongs to, or check the workout ID.",
+    )
+
+
 def _headers(access: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {access}",
@@ -561,7 +576,7 @@ async def tp_update_strength_workout(
         )
 
     async with TPClient() as client:
-        _, access, err = await _access(client)
+        athlete_id, access, err = await _access(client)
         if err:
             return err
         try:
@@ -575,6 +590,9 @@ async def tp_update_strength_workout(
                 doc = r.json().get("data") or {}
                 if not doc:
                     return _err("NOT_FOUND", "Strength workout not found.")
+                mismatch = _wrong_calendar(doc, athlete_id)
+                if mismatch:
+                    return mismatch
 
                 before = dict(doc.get("snapshot") or {})
                 changed: list[str] = []
@@ -906,11 +924,20 @@ async def tp_delete_strength_workout(workout_id: str) -> dict[str, Any]:
     if not wid:
         return _err("VALIDATION_ERROR", "workout_id is required.")
     async with TPClient() as client:
-        _, access, err = await _access(client)
+        athlete_id, access, err = await _access(client)
         if err:
             return err
         try:
             async with httpx.AsyncClient(timeout=STRENGTH_TIMEOUT) as h:
+                r = await h.get(
+                    f"{STRENGTH_API_BASE}/rx/activity/v1/workouts/{wid}",
+                    headers=_headers(access),
+                )
+                if r.status_code != 200:
+                    return _map_status(r.status_code, r.text)
+                mismatch = _wrong_calendar(r.json().get("data") or {}, athlete_id)
+                if mismatch:
+                    return mismatch
                 r = await h.delete(
                     f"{STRENGTH_API_BASE}/rx/activity/v1/workouts/{wid}",
                     headers=_headers(access),

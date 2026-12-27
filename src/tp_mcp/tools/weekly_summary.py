@@ -21,6 +21,17 @@ def _get_week_bounds(ref_date: date) -> tuple[date, date]:
     return monday, sunday
 
 
+def _side_totals(workouts: list[dict[str, Any]], side: str) -> dict[str, Any]:
+    """TSS, hours and number of workouts on one side: "actual" or "planned"."""
+    tss = [w.get(f"tss_{side}") for w in workouts]
+    hours = [w.get(f"duration_{side}") for w in workouts]
+    return {
+        "tss": round(sum(x or 0 for x in tss), 1),
+        "duration_hours": round(sum(x or 0 for x in hours), 2),
+        "workout_count": sum(1 for a, b in zip(tss, hours, strict=True) if a or b),
+    }
+
+
 async def tp_get_weekly_summary(week_of: str | None = None) -> dict[str, Any]:
     """Get combined view of workouts + fitness metrics for a week.
 
@@ -56,20 +67,14 @@ async def tp_get_weekly_summary(week_of: str | None = None) -> dict[str, Any]:
 
     workouts_result, fitness_result = await asyncio.gather(workouts_task, fitness_task)
 
-    # Compute totals from workouts
-    total_tss = 0.0
-    total_duration_hours = 0.0
-    workout_count = 0
+    # A failed read is not an empty week: "0 workouts" would be taken for an
+    # athlete who did nothing.
+    if workouts_result.get("isError"):
+        return workouts_result
 
-    if not workouts_result.get("isError"):
-        for w in workouts_result.get("workouts", []):
-            workout_count += 1
-            tss = w.get("tss")
-            if tss is not None:
-                total_tss += tss
-            dur = w.get("duration_actual") or w.get("duration_planned")
-            if dur is not None:
-                total_duration_hours += dur
+    workouts = workouts_result.get("workouts", [])
+    total_tss = sum(w.get("tss") or 0 for w in workouts)
+    total_duration_hours = sum(w.get("duration_actual") or w.get("duration_planned") or 0 for w in workouts)
 
     # Extract end-of-week fitness metrics
     end_of_week_fitness = None
@@ -78,11 +83,16 @@ async def tp_get_weekly_summary(week_of: str | None = None) -> dict[str, Any]:
         if daily_data:
             end_of_week_fitness = daily_data[-1]
 
-    return {
+    result = {
         "week": {"start": monday.isoformat(), "end": sunday.isoformat()},
-        "workouts": workouts_result.get("workouts", []) if not workouts_result.get("isError") else [],
-        "workout_count": workout_count,
+        "workouts": workouts,
+        "workout_count": len(workouts),
+        "actual": _side_totals(workouts, "actual"),
+        "planned": _side_totals(workouts, "planned"),
         "total_tss": round(total_tss, 1),
         "total_duration_hours": round(total_duration_hours, 2),
         "fitness": end_of_week_fitness,
     }
+    if fitness_result.get("isError"):
+        result["fitness_error"] = fitness_result.get("message")
+    return result

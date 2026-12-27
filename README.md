@@ -65,16 +65,16 @@ null comments are returned as `null`, and empty strings are preserved.
 | `tp_get_report` | Reports over a date range (max 366 days): power profile, mean-max bests, time in zones (total / by week), fitness history, fitness summary, workout summary (day/week, optionally per sport), nutrition (day/week/month) |
 | `tp_get_workout_prs` | PRs set during a specific session |
 | `tp_get_fitness` | CTL, ATL, and TSB trend (fitness, fatigue, form) |
-| `tp_get_weekly_summary` | Combined workouts + fitness for a week with totals |
+| `tp_get_weekly_summary` | Combined workouts + fitness for a week, actual and planned totals apart |
 | `tp_get_atp` | Annual Training Plan - weekly TSS targets, periods, races |
 
 ### Athlete Settings
 | Tool | Description |
 |------|-------------|
 | `tp_get_athlete_settings` | Get FTP, thresholds, zones, profile |
-| `tp_update_ftp` | Update FTP for a sport's power set (bike default; preserves the set's calculation method) |
+| `tp_update_ftp` | Update FTP for a sport's existing power set (bike default; preserves the set's calculation method) |
 | `tp_update_hr_zones` | Update HR threshold/max/resting for ONE sport's zone set (general/bike/run/swim), preserving the method; returns `ZONES_MISSING` if that sport has no set yet (use `tp_create_zones`) |
-| `tp_update_speed_zones` | Update run/swim threshold pace, preserving the method |
+| `tp_update_speed_zones` | Update run/swim threshold pace of the sport's existing set, preserving the method |
 | `tp_create_zones` | Create a NEW per-sport zone set from scratch (choose the calculation method); errors if one already exists |
 | `tp_get_zone_methods` | List available zone-calculation methods per metric (power/HR/pace) with each method's zone count and labels |
 | `tp_update_nutrition` | Update daily planned calories |
@@ -119,7 +119,7 @@ honoured exactly. They update a **threshold** (FTP / LTHR / threshold pace).
 | `tp_create_event` | Add a race/event with priority (A/B/C) and CTL target |
 | `tp_update_event` | Update event details, attach workouts as legs (multisport) |
 | `tp_delete_event` | Delete an event |
-| `tp_create_note` | Create a calendar note |
+| `tp_create_note` | Create a calendar note, optionally hidden from the athlete |
 | `tp_list_notes` | List calendar notes for a date range |
 | `tp_get_note` | Get a calendar note by ID |
 | `tp_update_note` | Update title, description, date or visibility of a note |
@@ -180,7 +180,7 @@ honoured exactly. They update a **threshold** (FTP / LTHR / threshold pace).
 | `tp_get_workout_types` | List all sport types and subtypes with IDs |
 | `tp_get_profile` | Get athlete profile |
 | `tp_auth_status` | Check authentication status |
-| `tp_list_athletes` | List athletes (coach accounts) |
+| `tp_list_athletes` | List athletes or find one by `query` (coach accounts) |
 | `tp_refresh_auth` | Re-authenticate from browser cookie |
 
 ---

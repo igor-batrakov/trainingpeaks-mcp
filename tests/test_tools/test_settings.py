@@ -117,14 +117,24 @@ class TestUpdateFTP:
         assert payload[0] == settings["powerZones"][0]   # default set untouched
 
     @pytest.mark.asyncio
-    async def test_default_bike_falls_back_to_default_set(self):
-        settings = {"powerZones": [_pzones(280, 0, 5)]}   # no bike set
-        p, mi = _client(settings)
+    async def test_missing_bike_set_is_not_replaced_by_the_default_one(self):
+        p, mi = _client({"powerZones": [_pzones(280, 0, 5)]})
         try:
             result = await tp_update_ftp(ftp=320)          # default workout_type="bike"
         finally:
             p.stop()
-        assert result["success"] and result["workout_type_id"] == 0 and result.get("note")
+        assert result["error_code"] == "ZONES_MISSING" and "'bike'" in result["message"]
+        mi.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_default_set_can_be_targeted_explicitly(self):
+        settings = {"powerZones": [_pzones(280, 0, 5)]}   # no bike set
+        p, mi = _client(settings)
+        try:
+            result = await tp_update_ftp(ftp=320, workout_type="default")
+        finally:
+            p.stop()
+        assert result["success"] and result["workout_type_id"] == 0
         zones = result["zones"]
         assert zones[0]["maximum"] == round(settings["powerZones"][0]["zones"][0]["maximum"] * 320 / 280)
         assert zones[-1]["maximum"] == 2000              # ceiling preserved
@@ -300,6 +310,23 @@ class TestUpdateSpeedZones:
         assert abs(_parse_pace_to_ms("1:50/100yd", is_swim=True) - 91.44 / 110) < 0.01
         with _pytest.raises(ValueError):
             _parse_pace_to_ms("5:00/furlong")                                  # unknown unit
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sets, paces", [
+        ([0], {"run_threshold_pace": "4:30/km"}),
+        ([0], {"swim_threshold_pace": "1:45/100m"}),
+        ([1], {"run_threshold_pace": "4:30/km"}),
+        # The run set exists, the swim one does not: neither may be written.
+        ([0, 3], {"run_threshold_pace": "4:30/km", "swim_threshold_pace": "1:45/100m"}),
+    ])
+    async def test_missing_sport_set_writes_nothing(self, sets, paces):
+        p, mi = _client({"speedZones": [_szones(3.7, s, 2, 0) for s in sets]})
+        try:
+            result = await tp_update_speed_zones(**paces)
+        finally:
+            p.stop()
+        assert result["error_code"] == "ZONES_MISSING"
+        mi.put.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_preserves_method_and_distance(self):
