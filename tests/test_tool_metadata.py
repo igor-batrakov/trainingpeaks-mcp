@@ -56,7 +56,7 @@ class TestReadWriteClassification:
             for t in TOOLS
             if any("append" in (p.get("enum") or []) for p in t.input_schema["properties"].values())
         }
-        assert appending >= {"tp_update_strength_workout"}  # the search works
+        assert appending >= {"tp_update_workout", "tp_update_strength_workout"}  # the search works
         bad = sorted(t.name for t in TOOLS if t.name in appending and t.annotations.idempotent_hint)
         assert not bad, f"Tools with an append option marked idempotent: {bad}. {_HELP}"
 
@@ -91,18 +91,6 @@ class TestSpotChecks:
         assert t.title == "Update FTP"
         assert t.annotations.read_only_hint is False
         assert t.annotations.idempotent_hint is True
-
-    def test_tools_with_an_append_mode_are_not_idempotent(self):
-        """Derived from the schemas, so a new append mode cannot be forgotten."""
-        appending = {
-            t.name for t in TOOLS
-            if any("append" in (p.get("enum") or []) for p in t.input_schema["properties"].values())
-        }
-        assert appending >= {
-            "tp_update_workout", "tp_update_strength_workout", "tp_update_strength_library_item",
-        }
-        bad = [n for n in sorted(appending) if self._tool(n).annotations.idempotent_hint]
-        assert not bad, f"Repeating an append duplicates data, yet marked idempotent: {bad}"
 
     def test_remove_athletes_is_destructive_non_delete_name(self):
         t = self._tool("tp_remove_athletes_from_group")

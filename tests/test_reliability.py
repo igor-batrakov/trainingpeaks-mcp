@@ -18,7 +18,7 @@ from tp_mcp.tools.library import tp_schedule_library_workout
 from tp_mcp.tools.plans import tp_apply_training_plan
 from tp_mcp.tools.structure import parse_structure_input
 from tp_mcp.tools.weekly_summary import tp_get_weekly_summary
-from tp_mcp.tools.workouts import tp_copy_workout
+from tp_mcp.tools.workouts import tp_copy_workout, tp_get_workouts
 
 WEEK = {"start_date": "2026-12-21", "end_date": "2026-12-27"}
 
@@ -229,3 +229,31 @@ def test_intensity_class_other_is_refused_before_the_request():
     step = {"name": "a", "duration_seconds": 60, "intensity_min": 1, "intensity_max": 2, "intensityClass": "other"}
     with pytest.raises(ValueError, match="Invalid intensity_class 'other'"):
         parse_structure_input({"steps": [step]})
+
+
+@pytest.mark.parametrize("native", [
+    {"structure": [{"type": "step", "steps": []}], "primaryLengthMetric": "duration"},
+    {"steps": [{"name": "a", "length": {"value": 60, "unit": "second"}, "targets": []}]},
+])
+def test_native_structure_in_the_wrong_argument_names_the_right_one(native):
+    with pytest.raises(ValueError, match="structured_workout"):
+        parse_structure_input(native)
+
+
+@pytest.mark.asyncio
+async def test_workout_list_carries_compliance_percentages():
+    rows = [
+        {"workoutId": 1, "workoutDay": "2026-12-21T00:00:00", "title": "Done", "workoutTypeValueId": 3,
+         "complianceTssPercent": 111.5, "complianceDurationPercent": 98.0},
+        {"workoutId": 2, "workoutDay": "2026-12-22T00:00:00", "title": "Planned", "workoutTypeValueId": 3},
+    ]
+    p, inst = _client("workouts", get=APIResponse(success=True, data=rows))
+    try:
+        r = await tp_get_workouts("2026-12-21", "2026-12-22")
+    finally:
+        p.stop()
+    assert [w["compliance_percent"] for w in r["workouts"]] == [
+        {"tss": 111.5, "duration": 98.0, "distance": None},
+        {"tss": None, "duration": None, "distance": None},
+    ]
+    assert inst.get.await_count == 1

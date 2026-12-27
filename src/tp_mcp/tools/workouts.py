@@ -5,7 +5,6 @@ import logging
 import re
 from datetime import date as date_type
 from datetime import datetime as datetime_type
-from difflib import SequenceMatcher
 from typing import Any, Literal, NamedTuple
 
 from pydantic import ValidationError
@@ -155,6 +154,20 @@ def _prepare_structure_payload(
     except (ValidationError, ValueError) as e:
         msg = format_validation_error(e) if isinstance(e, ValidationError) else str(e)
         return StructurePayload(None, None, None, None, f"Invalid structure: {msg}")
+
+
+def _compliance_percent(workout: Any) -> dict[str, float | None]:
+    """Actual as a percentage of planned, as TrainingPeaks computes it.
+
+    None when nothing was planned or done for that metric. Same source fields as
+    upstream PR #199 (TimSBenjamin), without its calendar colour: that needs one
+    more settings request per call.
+    """
+    return {
+        "tss": workout.compliance_tss_percent,
+        "duration": workout.compliance_duration_percent,
+        "distance": workout.compliance_distance_percent,
+    }
 
 
 def _validate_structured_workout(structured_workout: dict[str, Any]) -> str | None:
@@ -339,6 +352,7 @@ async def tp_get_workouts(
                     "distance_actual_km": w.distance_actual / 1000 if w.distance_actual else None,
                     "tss": w.tss_actual if w.tss_actual is not None else w.tss_planned,
                     "tss_planned": w.tss_planned,
+                    "compliance_percent": _compliance_percent(w),
                     "tss_actual": w.tss_actual,
                     "tss_source": w.tss_source,
                     "description": w.description,
@@ -458,6 +472,7 @@ async def tp_get_workout(workout_id: str) -> dict[str, Any]:
                     "duration_planned": workout.duration_planned,
                     "duration_actual": workout.duration_actual,
                     "tss_planned": workout.tss_planned,
+                    "compliance_percent": _compliance_percent(workout),
                     "tss_actual": workout.tss_actual,
                     "if_planned": workout.if_planned,
                     "if_actual": workout.if_actual,
@@ -705,19 +720,6 @@ def _merge_description(current: Any, new: str, mode: str) -> str:
     return f"{base}\n\n{addition}"
 
 
-def _requotes_existing(current: Any, new: str) -> bool:
-    """Whether ``new`` (sent for an append) retells most of ``current``.
-
-    An exact quote is handled by ``_merge_description``; this catches the edited
-    one, which would save the plan text twice. Short texts are never judged.
-    """
-    old_words = current.lower().split() if isinstance(current, str) else []
-    if len(old_words) < 8:
-        return False
-    matcher = SequenceMatcher(None, old_words, new.lower().split(), autojunk=False)
-    return sum(m.size for m in matcher.get_matching_blocks()) >= 0.8 * len(old_words)
-
-
 def _kept_steps_note(raw_structure: Any) -> str | None:
     """A note for an update that rewrote the plan but left interval steps alone."""
     structure = _decode_structured_workout(raw_structure)
@@ -884,19 +886,7 @@ async def tp_update_workout(
         if params.title is not None:
             existing["title"] = params.title
         if params.description is not None:
-            merged = _merge_description(old_description, params.description, description_mode)
-            appended = merged[len((old_description or "").rstrip()):] if appending else ""
-            if _requotes_existing(old_description, appended):
-                return {
-                    "isError": True,
-                    "error_code": "VALIDATION_ERROR",
-                    "message": (
-                        "Nothing was saved: description_mode='append' got the existing description "
-                        "again in a slightly different wording, which would duplicate it. Send only "
-                        "the new text, without the lines that are already there."
-                    ),
-                }
-            existing["description"] = merged
+            existing["description"] = _merge_description(old_description, params.description, description_mode)
         if params.date is not None:
             existing["workoutDay"] = _format_workout_day(params.date)
             if isinstance(params.date, datetime_type):

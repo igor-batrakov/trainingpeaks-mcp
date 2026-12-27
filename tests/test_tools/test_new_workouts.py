@@ -1427,7 +1427,7 @@ class TestUpdateKeepsSteps:
         assert "steps_unchanged" not in result
 
 
-class TestAppendRetoldText:
+class TestAppendOrdinaryText:
     OLD = "Warm up 15 min easy, then 5x1000 m at 4:10 with 400 m jog. Last rep not faster than the first."
 
     async def _append(self, old, new):
@@ -1440,17 +1440,12 @@ class TestAppendRetoldText:
             return await tp_update_workout(workout_id="1", description=new, description_mode="append"), inst.put
 
     @pytest.mark.asyncio
-    async def test_edited_quote_is_refused_and_nothing_is_saved(self):
-        result, put = await self._append(self.OLD, "Warm-up 15 min easy, " + self.OLD[21:] + " Take a gel.")
-        assert result["error_code"] == "VALIDATION_ERROR"
-        assert "Nothing was saved" in result["message"]
-        put.assert_not_called()
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("old,new", [
         (OLD, "Last rep not faster than the first, and take a gel."),
         (OLD, OLD + "\n\nTake a gel."),
         ("Easy run 50 min", "Easy run 50 min on grass, or a treadmill"),
+        # Repeats most of the plan on purpose (a shortened variant): ours to save, not to judge.
+        (OLD, "Short on time: " + OLD.replace("5x1000", "3x1000")),
         (None, OLD),
     ])
     async def test_ordinary_additions_are_saved(self, old, new):
