@@ -22,13 +22,20 @@ def _get_week_bounds(ref_date: date) -> tuple[date, date]:
 
 
 def _side_totals(workouts: list[dict[str, Any]], side: str) -> dict[str, Any]:
-    """TSS, hours and number of workouts on one side: "actual" or "planned"."""
+    """TSS, hours and number of workouts on one side: "actual" or "planned".
+
+    A workout counts if it has any of TSS, time or distance on that side: it can
+    be planned by distance alone.
+    """
     tss = [w.get(f"tss_{side}") for w in workouts]
     hours = [w.get(f"duration_{side}") for w in workouts]
     return {
         "tss": round(sum(x or 0 for x in tss), 1),
         "duration_hours": round(sum(x or 0 for x in hours), 2),
-        "workout_count": sum(1 for a, b in zip(tss, hours, strict=True) if a or b),
+        "workout_count": sum(
+            1 for w in workouts
+            if w.get(f"tss_{side}") or w.get(f"duration_{side}") or w.get(f"distance_{side}_km")
+        ),
     }
 
 

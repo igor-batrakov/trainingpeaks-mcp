@@ -1539,7 +1539,17 @@ async def tp_recalc_tss(workout_id: str, source: str = "heartRate") -> dict[str,
                 "message": response.message,
             }
         after = await client.get(get_endpoint)
-        after_data = after.data if not after.is_error and isinstance(after.data, dict) else {}
+    if after.is_error or not isinstance(after.data, dict):
+        return {
+            "isError": True,
+            "error_code": "WRITE_NOT_CONFIRMED",
+            "message": (
+                "TrainingPeaks accepted the recalculation, but the workout could not be read back "
+                f"({after.message or 'unexpected response'}). Check it with tp_get_workout before repeating."
+            ),
+            "workout_id": wid,
+        }
+    after_data = after.data
 
     return {
         "success": True,
