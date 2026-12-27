@@ -240,13 +240,31 @@ class TestSummaryAndDelete:
 
     @pytest.mark.asyncio
     async def test_delete(self):
-        http = _mock_http(200, {"data": 555, "errors": {}})
+        http = _mock_http(200, {"data": {"id": "555", "calendarId": TEST_ATHLETE_ID}, "errors": {}})
         with patch("tp_mcp.tools.strength.TPClient") as mtp:
             mtp.return_value.__aenter__.return_value = _mock_tp_client()
             with patch("tp_mcp.tools.strength.httpx.AsyncClient") as mh:
                 mh.return_value.__aenter__.return_value = http
                 r = await tp_delete_strength_workout(workout_id="555")
         assert r["deleted"] is True
+        http.delete.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("doc", [{"id": "555", "calendarId": 999}, {"id": "555"}, None])
+    async def test_other_athletes_workout_is_not_touched(self, doc):
+        """The coach token opens every athlete's workouts, so the ID alone proves nothing."""
+        http = _mock_http(200, {"data": doc, "errors": {}})
+        with patch("tp_mcp.tools.strength.TPClient") as mtp:
+            mtp.return_value.__aenter__.return_value = _mock_tp_client()
+            with patch("tp_mcp.tools.strength.httpx.AsyncClient") as mh:
+                mh.return_value.__aenter__.return_value = http
+                deleted = await tp_delete_strength_workout(workout_id="555")
+                updated = await tp_update_strength_workout(workout_id="555", title="x")
+                dry = await tp_update_strength_workout(workout_id="555", title="x", dry_run=True)
+        for r in (deleted, updated, dry):
+            assert r["error_code"] in ("ATHLETE_MISMATCH", "NOT_FOUND")
+        http.delete.assert_not_called()
+        http.post.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_summary_not_found(self):

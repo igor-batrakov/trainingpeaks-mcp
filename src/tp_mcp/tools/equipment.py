@@ -15,6 +15,15 @@ EQUIPMENT_TYPES = {"bike": 1, "shoe": 2}
 BIKE_ONLY_FIELDS = {"wheels", "crank_length_mm"}
 
 
+# Every write replaces the whole array: taking an unexpected answer for an empty
+# list would erase the athlete's equipment.
+_UNREADABLE_LIST: dict[str, Any] = {
+    "isError": True,
+    "error_code": "API_ERROR",
+    "message": "TrainingPeaks did not return the current equipment list; nothing was changed. Retry the request.",
+}
+
+
 async def _confirmed_equipment_items(
     client: TPClient,
     endpoint: str,
@@ -244,7 +253,9 @@ async def tp_create_equipment(
                 "message": get_response.message,
             }
 
-        existing = get_response.data if isinstance(get_response.data, list) else []
+        existing = get_response.data
+        if not isinstance(existing, list):
+            return _UNREADABLE_LIST
 
         # Build new equipment item
         new_item: dict[str, Any] = {
@@ -395,7 +406,9 @@ async def tp_update_equipment(
                 "message": get_response.message,
             }
 
-        existing = get_response.data if isinstance(get_response.data, list) else []
+        existing = get_response.data
+        if not isinstance(existing, list):
+            return _UNREADABLE_LIST
 
         # Find and update the target item
         found = False
@@ -533,7 +546,9 @@ async def tp_delete_equipment(equipment_id: str) -> dict[str, Any]:
                 "message": get_response.message,
             }
 
-        existing = get_response.data if isinstance(get_response.data, list) else []
+        existing = get_response.data
+        if not isinstance(existing, list):
+            return _UNREADABLE_LIST
 
         # Filter out the target item
         remaining = [e for e in existing if e.get("equipmentId") != eid]

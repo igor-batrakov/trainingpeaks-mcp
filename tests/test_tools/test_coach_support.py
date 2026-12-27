@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from tp_mcp.client.context import athlete_override
-from tp_mcp.client.http import USER_DATA_TTL_S, APIResponse, TPClient
+from tp_mcp.client.http import USER_DATA_TTL_S, APIResponse, AthleteResolutionError, TPClient
 
 
 # ---------------------------------------------------------------------------
@@ -213,12 +213,12 @@ class TestEnsureAthleteIdNameOverride:
             athlete_override.reset(token)
 
     @pytest.mark.asyncio
-    async def test_unknown_name_returns_none(self):
+    async def test_unknown_name_raises(self):
         client = _mock_client(COACH_USER_DATA)
         token = athlete_override.set("Nobody")
         try:
-            aid = await client.ensure_athlete_id()
-            assert aid is None
+            with pytest.raises(AthleteResolutionError, match="No athlete matches 'Nobody'"):
+                await client.ensure_athlete_id()
         finally:
             athlete_override.reset(token)
 
@@ -279,12 +279,12 @@ class TestEnsureAthleteIdIdOverride:
             athlete_override.reset(token)
 
     @pytest.mark.asyncio
-    async def test_unknown_id_returns_none(self):
+    async def test_unknown_id_raises(self):
         client = _mock_client(COACH_USER_DATA)
         token = athlete_override.set("999")
         try:
-            aid = await client.ensure_athlete_id()
-            assert aid is None
+            with pytest.raises(AthleteResolutionError, match="No athlete matches '999'"):
+                await client.ensure_athlete_id()
         finally:
             athlete_override.reset(token)
 
@@ -348,38 +348,40 @@ class TestCallToolAthleteStripping:
 
         from tp_mcp.server import _TOOL_HANDLERS
 
-        original = _TOOL_HANDLERS.get("tp_auth_status")
+        original = _TOOL_HANDLERS.get("tp_get_workout")
         async def spy(args):
             captured_args.update(args)
             return {"status": "ok"}
 
-        _TOOL_HANDLERS["tp_auth_status"] = spy
+        _TOOL_HANDLERS["tp_get_workout"] = spy
         try:
             from tp_mcp.server import call_tool
-            await call_tool("tp_auth_status", {"athlete": "Charlotte Horton", "extra": "val"})
-            assert "athlete" not in captured_args
-            assert captured_args.get("extra") == "val"
+            await call_tool("tp_get_workout", {"athlete": "Charlotte Horton", "workout_id": "1"})
+            assert captured_args == {"workout_id": "1"}
         finally:
             if original:
-                _TOOL_HANDLERS["tp_auth_status"] = original
+                _TOOL_HANDLERS["tp_get_workout"] = original
 
     @pytest.mark.asyncio
     async def test_context_var_reset_after_call(self):
         """Context var should be None after call_tool completes."""
         from tp_mcp.server import _TOOL_HANDLERS
 
-        original = _TOOL_HANDLERS.get("tp_list_athletes")
+        original = _TOOL_HANDLERS.get("tp_get_equipment")
+        seen = []
         async def stub(args):
-            return {"athletes": []}
+            seen.append(athlete_override.get())
+            return {}
 
-        _TOOL_HANDLERS["tp_list_athletes"] = stub
+        _TOOL_HANDLERS["tp_get_equipment"] = stub
         try:
             from tp_mcp.server import call_tool
-            await call_tool("tp_list_athletes", {"athlete": "test"})
+            await call_tool("tp_get_equipment", {"athlete": "test"})
+            assert seen == ["test"]
             assert athlete_override.get() is None
         finally:
             if original:
-                _TOOL_HANDLERS["tp_list_athletes"] = original
+                _TOOL_HANDLERS["tp_get_equipment"] = original
 
     @pytest.mark.asyncio
     async def test_context_var_reset_on_error(self):
@@ -456,12 +458,13 @@ class TestRosterFreshness:
         client.get.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_still_unknown_after_refetch_is_none(self):
+    async def test_still_unknown_after_refetch_raises(self):
         _seed_cache(COACH_USER_DATA)
         client = _client_with_api(_ok(COACH_USER_DATA))
         token = athlete_override.set("999")
         try:
-            assert await client.ensure_athlete_id() is None
+            with pytest.raises(AthleteResolutionError):
+                await client.ensure_athlete_id()
         finally:
             athlete_override.reset(token)
         assert client.get.await_count == 1

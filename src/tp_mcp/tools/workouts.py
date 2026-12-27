@@ -441,6 +441,7 @@ async def tp_get_workout(workout_id: str) -> dict[str, Any]:
                 "title": workout.title,
                 "sport": workout.sport,
                 "workout_type": workout.workout_type,
+                "subtype_id": raw_data.get("workoutSubTypeId"),
                 "description": workout.description,
                 # v6 fields not exposed by the parser model.
                 "rpe": raw_data.get("rpe"),
@@ -975,6 +976,7 @@ async def tp_copy_workout(
             "workoutDay": f"{target_date}T00:00:00",
             "workoutTypeFamilyId": source.get("workoutTypeFamilyId"),
             "workoutTypeValueId": source.get("workoutTypeValueId"),
+            "workoutSubTypeId": source.get("workoutSubTypeId"),
             "title": title or source.get("title", ""),
         }
 

@@ -155,6 +155,19 @@ def _select_group_index(groups: list[Any], wtid: int) -> tuple[int, str | None]:
     return 0, f"no zone set for workoutTypeId={wtid} or default; updated the first set"
 
 
+def _zones_missing(groups: list[Any], wtid: int, metric: str, sport: str | None) -> dict[str, Any] | None:
+    """A ZONES_MISSING error when no group is exactly `wtid`, else None."""
+    present = {g["workoutTypeId"] for g in groups if isinstance(g, dict) and isinstance(g.get("workoutTypeId"), int)}
+    if wtid in present:
+        return None
+    label = f"'{sport}' " if sport else ""
+    return {"isError": True, "error_code": "ZONES_MISSING",
+            "message": f"No {metric} zone set exists for workout_type "
+                       f"{label}(workoutTypeId={wtid}); nothing was changed. Existing sets: "
+                       f"workoutTypeId={sorted(present)}. Create one with tp_create_zones"
+                       f"(metric='{metric}', workout_type=...) or target an existing set."}
+
+
 def _rescaled_group(
     group: dict[str, Any],
     new_threshold: float | None,
@@ -299,19 +312,10 @@ async def _update_single_zone_set(
         return {"isError": True, "error_code": "API_ERROR",
                 "message": f"No {settings_key} found in athlete settings."}
     metric = _CALC_METRIC.get(put_path, "")
-    if strict and not any(isinstance(g, dict) and g.get("workoutTypeId") == wtid for g in groups):
-        label = f"'{sport}' " if sport else ""
-        present_ids: set[int] = set()
-        for g in groups:
-            if isinstance(g, dict) and isinstance(g.get("workoutTypeId"), int):
-                present_ids.add(g["workoutTypeId"])
-        present = sorted(present_ids)
-        return {"isError": True, "error_code": "ZONES_MISSING",
-                "message": f"No {metric or settings_key} zone set exists for workout_type "
-                           f"{label}(workoutTypeId={wtid}); nothing was changed. Existing sets: "
-                           f"workoutTypeId={present}. Create one with tp_create_zones"
-                           f"(metric='{metric or settings_key}', workout_type=...) or target an "
-                           "existing set."}
+    if strict:
+        missing = _zones_missing(groups, wtid, metric or settings_key, sport)
+        if missing:
+            return missing
     idx, note = _select_group_index(groups, wtid)
     calc_zones, derived = await _calculated_zones(client, metric, groups[idx], new_threshold, extra_fields)
     method_correct = calc_zones is not None
@@ -390,7 +394,7 @@ async def tp_update_ftp(ftp: int, workout_type: str = "bike") -> dict[str, Any]:
         wtid = _ZONE_WTID.get(params.workout_type.lower(), _ZONE_WTID["bike"])
         result = await _update_single_zone_set(
             client, athlete_id, "powerZones", "powerzones", wtid,
-            float(params.ftp), integer=True)
+            float(params.ftp), integer=True, strict=True, sport=params.workout_type.lower())
         if result.get("error_code") == "ZONE_RESCALE":
             result = await _ftp_coggan_fallback(client, athlete_id, params.ftp, wtid)
         if result.get("success"):
@@ -543,6 +547,12 @@ async def tp_update_speed_zones(
         notes: list[str] = []
         plan = [("run", params.run_threshold_pace, False, 3),
                 ("swim", params.swim_threshold_pace, True, 1)]
+        # Every target is checked before anything is computed or written: falling
+        # back to the default set would put a swim pace into the run zones.
+        for sport, pace, _, wtid in plan:
+            missing = _zones_missing(groups, wtid, "speed", sport) if pace is not None else None
+            if missing:
+                return missing
         for sport, pace, is_swim, wtid in plan:
             if pace is None:
                 continue

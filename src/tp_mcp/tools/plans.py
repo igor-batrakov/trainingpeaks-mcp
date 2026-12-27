@@ -231,6 +231,9 @@ async def tp_apply_training_plan(plan_id: int | str, start_date: str) -> dict[st
 
         created = failed = skipped = 0
         first_error: str | None = None
+        # What is already on the calendar, so that a partial failure can be
+        # finished or undone instead of repeated into duplicates.
+        created_workouts: list[dict[str, Any]] = []
         for w in ws:
             tid = w.get("workoutTypeValueId")
             if tid == _PERIOD_TYPE_ID:
@@ -263,8 +266,10 @@ async def tp_apply_training_plan(plan_id: int | str, start_date: str) -> dict[st
             if w.get("ifPlanned") is not None:
                 payload["ifPlanned"] = w["ifPlanned"]
             st = w.get("structure")
-            if isinstance(st, dict):
-                payload["structure"] = json.dumps(st)
+            if st:
+                payload["structure"] = st if isinstance(st, str) else json.dumps(st)
+            if w.get("workoutSubTypeId") is not None:
+                payload["workoutSubTypeId"] = w["workoutSubTypeId"]
 
             resp = await client.post(f"/fitness/v6/athletes/{athlete_id}/workouts", json=payload)
             if resp.is_error:
@@ -273,6 +278,11 @@ async def tp_apply_training_plan(plan_id: int | str, start_date: str) -> dict[st
                     first_error = resp.message
             else:
                 created += 1
+                created_workouts.append({
+                    "workout_id": resp.data.get("workoutId") if isinstance(resp.data, dict) else None,
+                    "date": day.isoformat(),
+                    "title": payload["title"],
+                })
 
         result: dict[str, Any] = {
             "success": failed == 0 and created > 0,
@@ -284,6 +294,7 @@ async def tp_apply_training_plan(plan_id: int | str, start_date: str) -> dict[st
             "failed": failed,
             "skipped_periods": skipped,
             "total": len(ws),
+            "created_workouts": created_workouts,
         }
         if first_error:
             result["first_error"] = first_error[:160]

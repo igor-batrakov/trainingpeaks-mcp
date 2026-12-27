@@ -187,11 +187,17 @@ async def tp_get_profile() -> dict[str, Any]:
             }
 
 
-async def tp_list_athletes() -> dict[str, Any]:
+async def tp_list_athletes(query: str | None = None, include_account: bool = False) -> dict[str, Any]:
     """List athletes available to this account (coach accounts).
 
-    Each entry carries ``athlete_id``, ``name``, ``is_self`` plus an ``account``
-    sub-dict. The most useful key there is ``tier`` — one of
+    Args:
+        query: Keep only athletes whose name or email contains this text (any
+            case, words in any order).
+        include_account: Add the ``account`` sub-dict. Off by default: on a
+            roster of hundreds it is most of a very large response.
+
+    Each entry carries ``athlete_id``, ``name``, ``is_self`` and, on request, an
+    ``account`` sub-dict. The most useful key there is ``tier`` — one of
     ``premium_self`` / ``premium_coach`` / ``premium_trial`` / ``basic`` —
     matching the «Account Type» label in the TP UI (derivation verified live
     against athletes from each state). Raw underlying fields are kept alongside
@@ -219,6 +225,7 @@ async def tp_list_athletes() -> dict[str, Any]:
                 "message": "No athletes found. This may not be a coach account.",
             }
 
+        words = (query or "").lower().split()
         result = []
         for a in athletes:
             first = a.get("firstName", "")
@@ -228,11 +235,15 @@ async def tp_list_athletes() -> dict[str, Any]:
                 a.get("coachedBy") == person_id
                 and athlete_email == coach_email
             )
-            result.append({
+            if not all(word in f"{first} {last} {athlete_email}".lower() for word in words):
+                continue
+            entry = {
                 "athlete_id": a.get("athleteId"),
                 "name": f"{first} {last}".strip(),
                 "is_self": is_self,
-                "account": _account_fields(a),
-            })
+            }
+            if include_account:
+                entry["account"] = _account_fields(a)
+            result.append(entry)
 
-        return {"athletes": result}
+        return {"athletes": result, "count": len(result), "roster_size": len(athletes)}

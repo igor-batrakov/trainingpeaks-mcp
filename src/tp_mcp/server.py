@@ -1,6 +1,7 @@
 """MCP Server implementation for TrainingPeaks."""
 
 import asyncio
+import difflib
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from mcp.types import (
 from tp_mcp import __version__, apps
 from tp_mcp.auth import get_credential_async, validate_auth
 from tp_mcp.client.context import athlete_override
+from tp_mcp.client.http import AthleteResolutionError
 from tp_mcp.tools import (
     tp_add_athletes_to_group,
     tp_add_note_comment,
@@ -162,7 +164,7 @@ STRUCTURE_DESCRIPTION = (
     ' "intensity_class": "rest"},'
     ' {"type": "repetition", "reps": 4, "steps": [...]}].'
     " intensity_class values: warmUp, active (work intervals),"
-    " rest (all recovery), coolDown, other."
+    " rest (all recovery), coolDown."
     " Legacy camelCase aliases remain accepted. Unknown fields are rejected."
     " Intensity values are % of threshold (FTP/HR/pace)."
     " IF/TSS are auto-computed only for percentOfFtp; provide tss_planned"
@@ -738,7 +740,11 @@ TOOLS = [
     ),
     Tool(
         name="tp_get_weekly_summary",
-        description="Combined view of workouts + fitness for a week. Totals TSS, duration, end-of-week CTL/ATL/TSB.",
+        description=(
+            "Combined view of workouts + fitness for a week, with end-of-week CTL/ATL/TSB. `actual` and `planned` "
+            "hold TSS, hours and workout counts separately; total_tss/total_duration_hours mix them (done where "
+            "done, planned otherwise). Strength-builder workouts are not included: use tp_get_strength_workouts."
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -798,7 +804,9 @@ TOOLS = [
         name="tp_apply_training_plan",
         description="Apply a training plan to an athlete's calendar from a start date "
                     "by copying each plan workout (with structure) to start_date + its "
-                    "relative day. Targets the athlete given via the athlete parameter.",
+                    "relative day. Targets the athlete given via the athlete parameter. "
+                    "Not safe to repeat after a partial failure: `created_workouts` lists what "
+                    "was already written.",
         input_schema={
             "type": "object",
             "properties": {
@@ -830,8 +838,9 @@ TOOLS = [
                     "type": "string",
                     "enum": ["bike", "run", "xcski", "mtnbike", "rowing", "default"],
                     "default": "bike",
-                    "description": "Which power set (FTP is cycling -> 'bike' default; "
-                                   "falls back to default if absent)."},
+                    "description": "Which power set. Must already exist: ZONES_MISSING (nothing "
+                                   "written) if the athlete has none for that sport - then target "
+                                   "'default' or create one with tp_create_zones."},
             },
             "required": ["ftp"],
         },
@@ -864,7 +873,10 @@ TOOLS = [
     ),
     Tool(
         name="tp_update_speed_zones",
-        description="Update run/swim pace zones.",
+        description=(
+            "Update the run and/or swim threshold pace and recompute that sport's zones. Only the sport's own set "
+            "is written: ZONES_MISSING (nothing written) if the athlete has none - create it with tp_create_zones."
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -1138,13 +1150,18 @@ TOOLS = [
     ),
     Tool(
         name="tp_create_note",
-        description="Create a calendar note.",
+        description="Create a calendar note. Visible to the athlete unless is_hidden is true.",
         input_schema={
             "type": "object",
             "properties": {
                 "date": {"type": "string", "description": "YYYY-MM-DD"},
                 "title": {"type": "string"},
                 "description": {"type": "string"},
+                "is_hidden": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Coach-only note: hidden from the athlete from the start",
+                },
             },
             "required": ["date", "title"],
         },
@@ -1510,10 +1527,20 @@ TOOLS = [
     ),
     Tool(
         name="tp_list_athletes",
-        description="List athletes available to this account (coach accounts).",
+        description=(
+            "List athletes available to this account (coach accounts): ID and name. Use query to find one athlete "
+            "instead of reading the whole roster."
+        ),
         input_schema={
             "type": "object",
-            "properties": {},
+            "properties": {
+                "query": {"type": "string", "description": "Part of the name or email, any case"},
+                "include_account": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Add account type and subscription fields per athlete",
+                },
+            },
         },
     ),
     # --- Structured strength / gym workouts ---
@@ -1901,7 +1928,10 @@ async def _h_auth_status(args): return await tp_auth_status()
 async def _h_get_profile(args): return await tp_get_profile()
 
 @_handler("tp_list_athletes")
-async def _h_list_athletes(args): return await tp_list_athletes()
+async def _h_list_athletes(args):
+    return await tp_list_athletes(
+        query=args.get("query"), include_account=bool(args.get("include_account", False)),
+    )
 
 @_handler("tp_list_groups")
 async def _h_list_groups(args): return await tp_list_groups()
@@ -2273,6 +2303,7 @@ async def _h_delete_event(args): return await tp_delete_event(event_id=args["eve
 async def _h_create_note(args):
     return await tp_create_note(
         date=args["date"], title=args["title"], description=args.get("description"),
+        is_hidden=bool(args.get("is_hidden", False)),
     )
 
 @_handler("tp_delete_note")
@@ -2391,28 +2422,66 @@ async def _h_schedule_lib(args):
 _TOOLS_BY_NAME = {_tool.name: _tool for _tool in TOOLS}
 
 
+# Names other TrainingPeaks clients and our own responses use for the athlete.
+_ATHLETE_ALIASES = {"athlete_id", "athleteid", "athlete_name", "athletename", "athletes"}
+
+
+def _argument_error(tool: Tool, args: dict[str, Any]) -> str | None:
+    """Why the arguments cannot be used, or None.
+
+    An unknown argument must stop the call: dropping `athlete_id` silently sent
+    requests meant for one athlete to the coach's own account.
+    """
+    properties = tool.input_schema.get("properties", {})
+    unknown = [k for k in args if k not in properties]
+    if unknown:
+        parts = []
+        for key in unknown:
+            hint: str | None
+            if key.lower() in _ATHLETE_ALIASES and "athlete" in properties:
+                hint = "athlete"
+            else:
+                hint = next(iter(difflib.get_close_matches(key, properties, n=1)), None)
+            parts.append(f"'{key}'" + (f" (did you mean '{hint}'?)" if hint else ""))
+        return (
+            f"Unknown argument(s) for {tool.name}: {', '.join(parts)}. Nothing was sent. "
+            f"Valid: {', '.join(sorted(properties)) or 'none'}."
+        )
+    athlete = args.get("athlete")
+    if athlete is not None and not str(athlete).strip():
+        return "athlete must not be empty. Pass a name or ID, or omit it to use your own profile."
+    return None
+
+
 async def call_tool(name: str, arguments: dict[str, Any] | None = None) -> list[TextContent]:
     """Handle tool calls (plain function - tests call it directly).
 
     SDK v2 applies no argument validation of its own (v1's decorator validated
-    against inputSchema), so required keys are checked here to keep missing-arg
+    against inputSchema), so required and unknown keys are checked here to keep
     errors readable for the model instead of surfacing as internal errors.
     """
     logger.info("Tool call: %s", name)
 
     # A client may legally omit arguments entirely for no-arg tools.
     args = dict(arguments or {})
+    tool = _TOOLS_BY_NAME.get(name)
+    argument_error = _argument_error(tool, args) if tool is not None else None
     # Extract athlete targeting for coach accounts and set context var
     athlete_target = args.pop("athlete", None)
     token = athlete_override.set(athlete_target)
     try:
         handler = _TOOL_HANDLERS.get(name)
-        tool = _TOOLS_BY_NAME.get(name)
         if not handler or tool is None:
             result = {
                 "isError": True,
                 "error_code": "UNKNOWN_TOOL",
                 "message": f"Unknown tool: {name}",
+            }
+        elif argument_error:
+            result = {
+                "isError": True,
+                "error_code": "VALIDATION_ERROR",
+                "message": argument_error,
             }
         else:
             missing = [k for k in tool.input_schema.get("required", []) if k not in args]
@@ -2427,6 +2496,9 @@ async def call_tool(name: str, arguments: dict[str, Any] | None = None) -> list[
 
         return [TextContent(type="text", text=json.dumps(result, indent=2))]
 
+    except AthleteResolutionError as e:
+        result = {"isError": True, "error_code": e.error_code, "message": str(e)}
+        return [TextContent(type="text", text=json.dumps(result, indent=2))]
     except Exception:
         logger.exception("Error in tool %s", name)
         error_result = {

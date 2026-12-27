@@ -61,6 +61,43 @@ class ErrorCode(Enum):
     FORBIDDEN_ENDPOINT = "FORBIDDEN_ENDPOINT"
 
 
+def _error_detail(response: httpx.Response) -> str:
+    """The reason TrainingPeaks gave for a 4xx, as ``" - reason"`` or ``""``.
+
+    TP answers with a bare JSON string, an object with a message, or plain text.
+    HTML error pages and server errors carry nothing a caller can act on.
+    """
+    if not 400 <= response.status_code < 500:
+        return ""
+    try:
+        body = response.json()
+    except Exception:
+        body = response.text
+    if isinstance(body, dict):
+        body = next(
+            (body[k] for k in ("message", "Message", "detail", "title", "errors") if body.get(k)), None
+        )
+    if not body or not isinstance(body, (str, list, dict)):
+        return ""
+    text = " ".join(str(body).split())
+    if text.startswith("<"):
+        return ""
+    return f" - {text[:300]}"
+
+
+class AthleteResolutionError(ValueError):
+    """The requested athlete does not name exactly one roster entry.
+
+    Raised instead of returning no ID: "not found" used to surface as an
+    authentication error and an ambiguous name as an internal one, so the caller
+    re-authenticated or gave up instead of fixing the name.
+    """
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+
+
 # Hard-blocked endpoints — destructive operations the connector must NEVER issue,
 # regardless of caller (tool, probe, or future code). DEFENSE-IN-DEPTH safeguard.
 #
@@ -387,7 +424,7 @@ class TPClient:
                 self._token_cache.clear()
                 return await self._request(method, endpoint, json=json, params=params, _retry_on_401=False)
 
-            return self._handle_response(response)
+            return self._handle_response(response, method)
 
         except httpx.TimeoutException:
             return APIResponse(
@@ -402,27 +439,31 @@ class TPClient:
                 message=f"Network error: {e}",
             )
 
-    def _handle_response(self, response: httpx.Response) -> APIResponse:
+    def _handle_response(self, response: httpx.Response, method: str = "GET") -> APIResponse:
         """Handle API response and convert to APIResponse.
 
         Args:
             response: The httpx response.
+            method: The HTTP method of the request.
 
         Returns:
             APIResponse with data or error.
         """
-        if response.status_code == 200:
+        if response.status_code in (200, 201):
             try:
                 data = response.json()
                 return APIResponse(success=True, data=data)
             except Exception:
-                return APIResponse(success=True, data=None)
-
-        if response.status_code == 201:
-            try:
-                data = response.json()
-                return APIResponse(success=True, data=data)
-            except Exception:
+                # An empty body is a normal answer to a write. An unreadable one
+                # to a READ must not pass for "no data" - callers would report an
+                # empty calendar. A write was accepted either way: calling it
+                # failed would invite a duplicate retry.
+                if method == "GET" and response.content:
+                    return APIResponse(
+                        success=False,
+                        error_code=ErrorCode.API_ERROR,
+                        message="TrainingPeaks returned an unreadable response (not JSON). Retry the request.",
+                    )
                 return APIResponse(success=True, data=None)
 
         if response.status_code == 204:
@@ -461,7 +502,7 @@ class TPClient:
         return APIResponse(
             success=False,
             error_code=ErrorCode.API_ERROR,
-            message=f"API error: {response.status_code}",
+            message=f"API error: {response.status_code}{_error_detail(response)}",
         )
 
     async def get(self, endpoint: str, params: dict[str, Any] | None = None) -> APIResponse:
@@ -672,10 +713,11 @@ class TPClient:
                     f"{a.get('firstName', '')} {a.get('lastName', '')} (ID: {a.get('athleteId')})"
                     for a in matches
                 ]
-                raise ValueError(
+                raise AthleteResolutionError(
+                    "ATHLETE_AMBIGUOUS",
                     f"Ambiguous athlete name '{athlete}' matches {len(matches)} athletes: "
                     + ", ".join(names)
-                    + ". Use full name or athlete ID to disambiguate."
+                    + ". Use full name or athlete ID to disambiguate.",
                 ) from None
         return athlete_id
 
@@ -685,6 +727,10 @@ class TPClient:
         For coach accounts, reads the athlete_override context variable to
         target a specific athlete by name or ID. When no override is set,
         resolves to the coach's own athlete entry.
+
+        Raises:
+            AthleteResolutionError: The requested athlete is not in the roster,
+                or the name matches several athletes.
 
         Caches at class level only when no athlete override is active.
         """
@@ -718,6 +764,12 @@ class TPClient:
                 fresh = await self._get_user_data(fresh=True)
                 if fresh:
                     athlete_id = self._match_athlete(fresh.get("athletes", []), athlete)
+            if athlete_id is None:
+                raise AthleteResolutionError(
+                    "ATHLETE_NOT_FOUND",
+                    f"No athlete matches '{athlete}' in this account's roster; nothing was sent. "
+                    "Check the spelling or get the ID from tp_list_athletes(query=...).",
+                )
         elif athletes:
             # Default: find the coach's own athlete entry
             for a in athletes:
