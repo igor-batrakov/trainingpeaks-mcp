@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from datetime import date as date_type
 from datetime import datetime as datetime_type
 from typing import Any, Literal, NamedTuple
@@ -153,6 +154,20 @@ def _prepare_structure_payload(
     except (ValidationError, ValueError) as e:
         msg = format_validation_error(e) if isinstance(e, ValidationError) else str(e)
         return StructurePayload(None, None, None, None, f"Invalid structure: {msg}")
+
+
+def _compliance_percent(workout: Any) -> dict[str, float | None]:
+    """Actual as a percentage of planned, as TrainingPeaks computes it.
+
+    None when nothing was planned or done for that metric. Same source fields as
+    upstream PR #199 (TimSBenjamin), without its calendar colour: that needs one
+    more settings request per call.
+    """
+    return {
+        "tss": workout.compliance_tss_percent,
+        "duration": workout.compliance_duration_percent,
+        "distance": workout.compliance_distance_percent,
+    }
 
 
 def _validate_structured_workout(structured_workout: dict[str, Any]) -> str | None:
@@ -337,6 +352,7 @@ async def tp_get_workouts(
                     "distance_actual_km": w.distance_actual / 1000 if w.distance_actual else None,
                     "tss": w.tss_actual if w.tss_actual is not None else w.tss_planned,
                     "tss_planned": w.tss_planned,
+                    "compliance_percent": _compliance_percent(w),
                     "tss_actual": w.tss_actual,
                     "tss_source": w.tss_source,
                     "description": w.description,
@@ -456,6 +472,7 @@ async def tp_get_workout(workout_id: str) -> dict[str, Any]:
                     "duration_planned": workout.duration_planned,
                     "duration_actual": workout.duration_actual,
                     "tss_planned": workout.tss_planned,
+                    "compliance_percent": _compliance_percent(workout),
                     "tss_actual": workout.tss_actual,
                     "if_planned": workout.if_planned,
                     "if_actual": workout.if_actual,
@@ -667,6 +684,57 @@ async def tp_create_workout(
         }
 
 
+def _bare(word: str) -> str:
+    return word.lower().rstrip(".,;:!") or word
+
+
+def _merge_description(current: Any, new: str, mode: str) -> str:
+    """Apply ``new`` to the current description text according to ``mode``.
+
+    ``append`` joins the two with a blank line; if there is no existing text
+    (or it is only whitespace) the result is just ``new``. Two cases leave the
+    current text untouched: blank ``new``, and ``new`` already being the closing
+    paragraph(s) - the state a retry finds when the first write was saved but its
+    response was lost. If ``new`` opens with the whole current text (an LLM client
+    quoting it back plus its addition), only the remainder is added.
+    """
+    if mode != "append":
+        return new
+    existing = current if isinstance(current, str) else ""
+    addition = new.strip()
+    base = existing.rstrip()
+    if not addition:
+        return existing
+    if not base:
+        return addition
+    # Compared word by word, ignoring case and closing punctuation, so re-wrapped lines,
+    # CRLF and added full stops do not matter. The current text itself is kept as is.
+    base_words = [_bare(w) for w in base.split()]
+    words = list(re.finditer(r"\S+", addition))
+    if [_bare(w.group()) for w in words[:len(base_words)]] == base_words:
+        rest = addition[words[len(base_words) - 1].end():]
+        return base + rest if rest else existing
+    tail = "\n\n" + "\n".join(addition.splitlines())
+    if ("\n\n" + "\n".join(base.splitlines())).endswith(tail):
+        return existing
+    return f"{base}\n\n{addition}"
+
+
+def _kept_steps_note(raw_structure: Any) -> str | None:
+    """A note for an update that rewrote the plan but left interval steps alone."""
+    structure = _decode_structured_workout(raw_structure)
+    blocks = structure.get("structure") if structure else None
+    if not isinstance(blocks, list) or not blocks:
+        return None
+    end = blocks[-1].get("end") if isinstance(blocks[-1], dict) else None
+    timed = structure is not None and structure.get("primaryLengthMetric") == "duration"
+    total = f" (they total {end / 60:g} min)" if timed and isinstance(end, (int, float)) and end > 0 else ""
+    return (
+        f"The interval steps were NOT changed{total}: the athlete's device still gets the old "
+        "session. If the session itself changed, send a matching structure as well."
+    )
+
+
 async def tp_update_workout(
     workout_id: str,
     sport: str | None = None,
@@ -685,6 +753,7 @@ async def tp_update_workout(
     is_hidden: bool | None = None,
     structure: dict[str, Any] | str | None = None,
     structured_workout: dict[str, Any] | None = None,
+    description_mode: Literal["replace", "append"] = "replace",
 ) -> dict[str, Any]:
     """Update fields of an existing workout.
 
@@ -693,9 +762,25 @@ async def tp_update_workout(
     Supports either simplified ``structure`` input or a native
     ``structured_workout`` payload, but not both in the same call.
 
+    ``description_mode`` controls how ``description`` is applied: ``"replace"``
+    (default) overwrites the existing text; ``"append"`` adds the new text
+    after the existing description, separated by a blank line. It has no
+    effect when ``description`` is not given. Appending text the description
+    already ends with changes nothing, so an immediate retry is safe.
+
     Returns:
-        Dict with updated workout details or error.
+        Dict with updated workout details or error. After an append it also
+        carries ``description``, the full text that was saved. ``steps_unchanged``
+        is a note present when the description or duration was replaced while the
+        workout keeps interval steps that were not part of the call.
     """
+    if description_mode not in ("replace", "append"):
+        return {
+            "isError": True,
+            "error_code": "VALIDATION_ERROR",
+            "message": f"description_mode must be 'replace' or 'append', got {description_mode!r}.",
+        }
+
     try:
         params = UpdateWorkoutInput(
             workout_id=workout_id,
@@ -782,6 +867,15 @@ async def tp_update_workout(
 
         # Merge updates into existing workout
         existing = get_response.data
+        old_description = existing.get("description")
+        appending = params.description is not None and description_mode == "append"
+        old_hours = existing.get("totalTimePlanned")
+        new_duration = params.duration_minutes is not None and not (
+            isinstance(old_hours, (int, float)) and abs(old_hours * 60 - params.duration_minutes) < 0.5
+        )
+        plan_rewritten = new_duration or (
+            params.description is not None and not appending and params.description != old_description
+        )
 
         if params.sport is not None:
             family_id, type_id = SPORT_TYPE_MAP[params.sport]
@@ -792,7 +886,7 @@ async def tp_update_workout(
         if params.title is not None:
             existing["title"] = params.title
         if params.description is not None:
-            existing["description"] = params.description
+            existing["description"] = _merge_description(old_description, params.description, description_mode)
         if params.date is not None:
             existing["workoutDay"] = _format_workout_day(params.date)
             if isinstance(params.date, datetime_type):
@@ -840,6 +934,10 @@ async def tp_update_workout(
                 params.structured_workout, existing.get("workoutTypeFamilyId")
             )
 
+        steps_note = None
+        if plan_rewritten and params.structure is None and raw_structure_payload is None:
+            steps_note = _kept_steps_note(existing.get("structure"))
+
         # PUT updated workout
         put_endpoint = f"/fitness/v6/athletes/{athlete_id}/workouts/{params.workout_id}"
         put_response = await client.put(put_endpoint, json=existing)
@@ -855,6 +953,8 @@ async def tp_update_workout(
             "success": True,
             "workout_id": params.workout_id,
             "message": "Workout updated successfully.",
+            **({"description": existing["description"]} if appending else {}),
+            **({"steps_unchanged": steps_note} if steps_note else {}),
         }
 
 

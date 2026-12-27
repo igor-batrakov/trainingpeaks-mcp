@@ -322,6 +322,16 @@ def compute_if_tss(structure: SimpleWorkoutStructure) -> tuple[float, float, int
     return round(intensity_factor, 3), round(tss, 1), total_seconds
 
 
+def _looks_native(data: Any) -> bool:
+    """Whether the input is a native builder object, or native blocks sent as steps."""
+    if not isinstance(data, dict):
+        return False
+    if "structure" in data and "steps" not in data:
+        return True
+    steps = data.get("steps")
+    return isinstance(steps, list) and any(isinstance(s, dict) and s.keys() & {"length", "targets"} for s in steps)
+
+
 def parse_structure_input(structure_input: dict[str, Any] | str) -> SimpleWorkoutStructure:
     """Parse structure input from either a dict or JSON string.
 
@@ -346,6 +356,12 @@ def parse_structure_input(structure_input: dict[str, Any] | str) -> SimpleWorkou
     # A bare list of steps is a common caller shape (upstream PR #210): wrap it.
     if isinstance(data, list):
         data = {"steps": data}
+
+    if _looks_native(data):
+        raise ValueError(
+            "This is the native TrainingPeaks format (as returned by tp_get_workout). Pass the whole object as "
+            "structured_workout, or convert it to steps with duration_seconds, intensity_min and intensity_max."
+        )
 
     return SimpleWorkoutStructure.model_validate(data)
 

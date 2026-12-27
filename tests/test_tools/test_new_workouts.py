@@ -1264,3 +1264,191 @@ class TestWorkoutNote:
         result = await tp_set_workout_note("abc", "note")
         assert result["isError"] is True
         assert result["error_code"] == "VALIDATION_ERROR"
+
+
+class TestUpdateDescriptionMode:
+    """description_mode='append' adds to the existing description; default replaces."""
+
+    async def _update(self, existing_description, **kwargs):
+        existing = {"workoutId": 1001, "title": "Easy run"}
+        if existing_description is not None:
+            existing["description"] = existing_description
+        get_response = APIResponse(success=True, data=existing)
+        put_response = APIResponse(success=True, data=None)
+        with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+            mock_instance = AsyncMock()
+            mock_instance.ensure_athlete_id = AsyncMock(return_value=123)
+            mock_instance.get = AsyncMock(return_value=get_response)
+            mock_instance.put = AsyncMock(return_value=put_response)
+            mock_client.return_value.__aenter__.return_value = mock_instance
+            result = await tp_update_workout(workout_id="1001", **kwargs)
+        assert result["success"] is True
+        return mock_instance.put.call_args[1]["json"]
+
+    @pytest.mark.asyncio
+    async def test_default_replaces(self):
+        payload = await self._update("Old text.", description="New text.")
+        assert payload["description"] == "New text."
+
+    @pytest.mark.asyncio
+    async def test_explicit_replace(self):
+        payload = await self._update("Old text.", description="New text.", description_mode="replace")
+        assert payload["description"] == "New text."
+
+    @pytest.mark.asyncio
+    async def test_append_separates_with_blank_line(self):
+        payload = await self._update("Old text.", description="Debrief: felt good.", description_mode="append")
+        assert payload["description"] == "Old text.\n\nDebrief: felt good."
+
+    @pytest.mark.asyncio
+    async def test_append_strips_trailing_whitespace_before_separator(self):
+        payload = await self._update("Old text.\n\n", description="More.", description_mode="append")
+        assert payload["description"] == "Old text.\n\nMore."
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("existing", [None, "", "   \n"])
+    async def test_append_to_empty_is_just_the_new_text(self, existing):
+        payload = await self._update(existing, description="Fresh.", description_mode="append")
+        assert payload["description"] == "Fresh."
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "  \n"])
+    async def test_append_of_blank_text_changes_nothing(self, blank):
+        payload = await self._update("Old text.\n", description=blank, description_mode="append")
+        assert payload["description"] == "Old text.\n"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved", [
+        "Old text.\n\nLine 1\nLine 2", "Old text.\r\n\r\nLine 1\r\nLine 2\r\n", "Line 1\nLine 2",
+    ])
+    async def test_append_retry_does_not_duplicate(self, saved):
+        payload = await self._update(saved, description="Line 1\nLine 2\n", description_mode="append")
+        assert payload["description"] == saved
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("quoted", ["Warm up.\n\n5x1 km\nEasy", "Warm up. 5x1 km Easy"])
+    async def test_append_with_the_old_text_quoted_adds_only_the_new_part(self, quoted):
+        """Seen from a live model: mode=append, but description = old text + addition."""
+        payload = await self._update(
+            "Warm up.\r\n\r\n5x1 km\r\nEasy\r\n", description=f"{quoted}\n\nOn a track.", description_mode="append",
+        )
+        assert payload["description"] == "Warm up.\r\n\r\n5x1 km\r\nEasy\n\nOn a track."
+
+    @pytest.mark.asyncio
+    async def test_append_quote_with_added_full_stops_is_not_doubled(self):
+        payload = await self._update(
+            "8 km at MP\nWarm up 10 min", description="8 km at MP.\nWarm up 10 min.\nGel.", description_mode="append",
+        )
+        assert payload["description"] == "8 km at MP\nWarm up 10 min\nGel."
+
+    @pytest.mark.asyncio
+    async def test_append_does_not_match_part_of_a_word(self):
+        payload = await self._update("Run", description="Running shoes", description_mode="append")
+        assert payload["description"] == "Run\n\nRunning shoes"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("existing", ["Run 15 km", "Warm up\n5 km", "5 km\n\nCool down"])
+    async def test_append_keeps_text_that_only_looks_repeated(self, existing):
+        payload = await self._update(existing, description="5 km", description_mode="append")
+        assert payload["description"] == f"{existing}\n\n5 km"
+
+    @pytest.mark.asyncio
+    async def test_append_returns_the_saved_text_and_replace_does_not(self):
+        for mode, expected in (("append", "Old.\n\nNew."), ("replace", None)):
+            with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+                inst = AsyncMock()
+                inst.ensure_athlete_id = AsyncMock(return_value=123)
+                inst.get = AsyncMock(return_value=APIResponse(success=True, data={"description": "Old."}))
+                inst.put = AsyncMock(return_value=APIResponse(success=True, data=None))
+                mock_client.return_value.__aenter__.return_value = inst
+                result = await tp_update_workout(workout_id="1001", description="New.", description_mode=mode)
+            assert result.get("description") == expected
+
+    @pytest.mark.asyncio
+    async def test_append_without_description_leaves_it_alone(self):
+        payload = await self._update("Old text.", title="Renamed", description_mode="append")
+        assert payload["description"] == "Old text."
+        assert payload["title"] == "Renamed"
+
+    @pytest.mark.asyncio
+    async def test_invalid_mode_is_rejected_before_any_api_call(self):
+        with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+            result = await tp_update_workout(workout_id="1001", description="x", description_mode="prepend")
+        assert result["isError"] is True
+        assert result["error_code"] == "VALIDATION_ERROR"
+        assert "description_mode" in result["message"]
+        mock_client.assert_not_called()
+
+
+class TestUpdateKeepsSteps:
+    """Rewriting the plan text or duration does not touch interval steps - the result says so."""
+
+    STEPS = json.dumps({
+        "primaryLengthMetric": "duration",
+        "structure": [{"begin": 0, "end": 900}, {"begin": 900, "end": 3960}],
+    })
+
+    async def _update(self, structure, **kwargs):
+        existing = {"workoutId": 1001, "description": "Old text.", "structure": structure,
+                    "totalTimePlanned": 1.1}
+        with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+            inst = AsyncMock()
+            inst.ensure_athlete_id = AsyncMock(return_value=123)
+            inst.get = AsyncMock(return_value=APIResponse(success=True, data=existing))
+            inst.put = AsyncMock(return_value=APIResponse(success=True, data=None))
+            mock_client.return_value.__aenter__.return_value = inst
+            return await tp_update_workout(workout_id="1001", **kwargs), inst.put
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", [{"description": "Easy 50 min."}, {"duration_minutes": 50}])
+    async def test_note_when_the_plan_changed_but_the_steps_did_not(self, change):
+        result, put = await self._update(self.STEPS, **change)
+        assert result["success"] is True
+        assert "66 min" in result["steps_unchanged"]
+        assert put.call_args[1]["json"]["structure"] == self.STEPS
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("structure,change", [
+        (None, {"description": "New."}),
+        ("not json", {"description": "New."}),
+        ('{"structure": []}', {"description": "New."}),
+        (STEPS, {"title": "Renamed"}),
+        (STEPS, {"duration_minutes": 66, "date": "2026-12-30"}),
+        (STEPS, {"description": "Old text."}),
+        (STEPS, {"description": "Take a gel.", "description_mode": "append"}),
+        (STEPS, {"description": "New.", "structured_workout": {
+            "structure": [], "primaryLengthMetric": "duration",
+            "primaryIntensityMetric": "percentOfFtp", "primaryIntensityTargetOrRange": "range",
+            "polyline": []}}),
+    ])
+    async def test_no_note_otherwise(self, structure, change):
+        result, _ = await self._update(structure, **change)
+        assert result["success"] is True, result
+        assert "steps_unchanged" not in result
+
+
+class TestAppendOrdinaryText:
+    OLD = "Warm up 15 min easy, then 5x1000 m at 4:10 with 400 m jog. Last rep not faster than the first."
+
+    async def _append(self, old, new):
+        with patch("tp_mcp.tools.workouts.TPClient") as mock_client:
+            inst = AsyncMock()
+            inst.ensure_athlete_id = AsyncMock(return_value=123)
+            inst.get = AsyncMock(return_value=APIResponse(success=True, data={"description": old}))
+            inst.put = AsyncMock(return_value=APIResponse(success=True, data=None))
+            mock_client.return_value.__aenter__.return_value = inst
+            return await tp_update_workout(workout_id="1", description=new, description_mode="append"), inst.put
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("old,new", [
+        (OLD, "Last rep not faster than the first, and take a gel."),
+        (OLD, OLD + "\n\nTake a gel."),
+        ("Easy run 50 min", "Easy run 50 min on grass, or a treadmill"),
+        # Repeats most of the plan on purpose (a shortened variant): ours to save, not to judge.
+        (OLD, "Short on time: " + OLD.replace("5x1000", "3x1000")),
+        (None, OLD),
+    ])
+    async def test_ordinary_additions_are_saved(self, old, new):
+        result, put = await self._append(old, new)
+        assert result["success"] is True, result
+        put.assert_called_once()
